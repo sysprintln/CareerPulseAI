@@ -1,0 +1,17 @@
+#Environments & Secrets
+.env
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Docker Volumes & Genrated Binary
+postgres_data/
+redis_data/
+backend/assets/memes/generated/*.png
+backend/assets/memes/generated/*.jpg
+
+# Frontend
+
+frontend/node_modules/
+frontend/dist/

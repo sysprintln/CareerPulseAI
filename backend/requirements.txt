@@ -1,0 +1,40 @@
+# -- Web Framework & Server
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+python-multipart==0.0.20
+
+# -- LangGraph, LangChain & Free LLM Providers
+langgraph==0.2.60
+langgraph-checkpoint-postgres==2.0.9
+langchain==0.3.13
+langchain-core==0.3.28
+langchain-community==0.3.13
+langchain-groq==0.2.2
+langchain-google-genai==2.0.7
+
+# -- Model Context Protocol & Free Scrapers
+mcp==1.1.2
+feedparser==6.0.11
+beautifulsoup4==4.12.3
+httpx==0.28.1
+playwright==1.49.1
+
+# -- PostgreSQL, SQLAlchemy & Local CPU RAG
+sqlalchemy==2.0.36
+psycopg[binary,pool]==3.2.3
+alembic==1.14.0
+pgvector==0.3.6
+langchain-postgres==0.0.12
+langchain-huggingface==0.1.2
+sentence-transformers==3.3.1
+
+# -- Redis Cache & Celery Scheduler
+redis==5.2.1
+orjson==3.10.12
+celery==5.4.0
+
+# -- Free Meme Engine
+Pillow==11.0.0
