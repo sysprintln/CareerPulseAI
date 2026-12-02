@@ -1,0 +1,128 @@
+import hashlib
+from typing import Any, Dict, List, Optional
+
+import orjson
+import redis.asyncio as aioredis
+
+from config import settings
+
+
+class RedisCacheManager:
+    """
+    High-speed async Redis layer using Rust-backed `orjson` serialization.
+    Handles scraper caching, URL deduplication, and active LangGraph thread mirroring.
+    """
+
+    SEEN_URLS_SET_KEY = "dedup:seen_urls"
+    PENDING_THREADS_SET_KEY = "threads:pending_set"
+    PENDING_THREAD_TTL_SECONDS = 86400 * 7  # 7 days
+
+    def __init__(self, redis_url: str = settings.REDIS_URL) -> None:
+        self.pool = aioredis.ConnectionPool.from_url(
+            redis_url,
+            decode_responses=False,  # Keep raw bytes for fast orjson decoding
+            max_connections=25,
+        )
+        self.client = aioredis.Redis(connection_pool=self.pool)
+
+    # ------------------------------------------------------------------
+    # 1. Generic Ultra-Fast JSON Cache (MCP Scrapers & API Responses)
+    # ------------------------------------------------------------------
+    async def set_fast_cache(
+        self, key: str, data: Any, ttl_seconds: int = 3600
+    ) -> bool:
+        """Serializes Python dicts/lists via `orjson` and saves to Redis with TTL."""
+        payload = orjson.dumps(data)
+        return bool(await self.client.setex(key, ttl_seconds, payload))
+
+    async def get_fast_cache(self, key: str) -> Optional[Any]:
+        """Fetches bytes from Redis and deserializes via `orjson` in <1ms."""
+        raw_bytes = await self.client.get(key)
+        if raw_bytes is None:
+            return None
+        return orjson.loads(raw_bytes)
+
+    async def delete_cache(self, key: str) -> int:
+        """Deletes a cache entry by key."""
+        return int(await self.client.delete(key))
+
+    # ------------------------------------------------------------------
+    # 2. Sub-Millisecond URL Deduplication (SHA-256 + Redis Sets)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def hash_url(url: str) -> str:
+        normalized = url.strip().lower()
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    async def is_url_seen(self, url: str) -> bool:
+        """O(1) check (<0.5ms) to verify if an article/job URL was already scraped."""
+        url_hash = self.hash_url(url)
+        return bool(await self.client.sismember(self.SEEN_URLS_SET_KEY, url_hash))
+
+    async def mark_url_seen(self, url: str) -> str:
+        """Marks a URL as seen in Redis and returns its SHA-256 hash."""
+        url_hash = self.hash_url(url)
+        await self.client.sadd(self.SEEN_URLS_SET_KEY, url_hash)
+        return url_hash
+
+    # ------------------------------------------------------------------
+    # 3. Write-Through Cache for Paused LangGraph HITL Drafts
+    # ------------------------------------------------------------------
+    async def cache_pending_thread(
+        self, thread_id: str, state_dict: Dict[str, Any]
+    ) -> None:
+        """
+        Mirrors a paused LangGraph thread into Redis so the UI can load all
+        pending review cards quickly without hitting PostgreSQL checkpoints.
+        """
+        thread_key = f"thread:pending:{thread_id}"
+        pipe = self.client.pipeline()
+        pipe.setex(
+            thread_key, self.PENDING_THREAD_TTL_SECONDS, orjson.dumps(state_dict)
+        )
+        pipe.sadd(self.PENDING_THREADS_SET_KEY, thread_id.encode("utf-8"))
+        await pipe.execute()
+
+    async def get_all_pending_threads(self) -> List[Dict[str, Any]]:
+        """Fetches all paused drafts waiting for human approval in a single MGET."""
+        raw_thread_ids = await self.client.smembers(self.PENDING_THREADS_SET_KEY)
+        if not raw_thread_ids:
+            return []
+
+        thread_ids = [
+            tid.decode("utf-8") if isinstance(tid, bytes) else str(tid)
+            for tid in raw_thread_ids
+        ]
+        thread_keys = [f"thread:pending:{tid}" for tid in thread_ids]
+        raw_states = await self.client.mget(thread_keys)
+
+        results: List[Dict[str, Any]] = []
+        stale_ids: List[bytes] = []
+
+        for tid, raw in zip(thread_ids, raw_states):
+            if raw:
+                results.append(orjson.loads(raw))
+            else:
+                # Key expired or was evicted while ID remained in the tracking set
+                stale_ids.append(tid.encode("utf-8"))
+
+        if stale_ids:
+            await self.client.srem(self.PENDING_THREADS_SET_KEY, *stale_ids)
+
+        return results
+
+    async def evict_pending_thread(self, thread_id: str) -> None:
+        """Removes a thread from the pending UI cache once published or rejected."""
+        pipe = self.client.pipeline()
+        pipe.delete(f"thread:pending:{thread_id}")
+        pipe.srem(self.PENDING_THREADS_SET_KEY, thread_id.encode("utf-8"))
+        await pipe.execute()
+
+    async def close(self) -> None:
+        """Closes Redis client and disconnects the connection pool."""
+        await self.client.aclose()
+        await self.pool.disconnect()
+
+
+# Singleton instance for import across the backend
+redis_cache = RedisCacheManager()

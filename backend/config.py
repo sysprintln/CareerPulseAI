@@ -1,0 +1,66 @@
+from pathlib import Path
+from pydantic import computed_field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Resolve root .env path regardless of working directory
+ROOT_DIR = Path(__file__).resolve().parent.parent
+ENV_PATH = ROOT_DIR / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_PATH),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # PostgreSQL + pgvector
+    POSTGRES_USER: str = "admin"
+    POSTGRES_PASSWORD: str = "admin_123"
+    POSTGRES_DB: str = "linkedin"
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+
+    # Optional explicit overrides; fall back to computed URLs if unset in .env
+    DATABASE_URL: str | None = None
+    LANGGRAPH_CHECKPOINT_DB_URL: str | None = None
+
+    # Redis Cache & Rate Limiter
+    REDIS_HOST: str = "localhost"
+    REDIS_PORT: int = 6379
+    REDIS_URL: str = "redis://localhost:6379/0"
+
+    # Free LLM APIs
+    GROQ_API_KEY: str = ""
+    GOOGLE_API_KEY: str = ""
+
+    # Rate Limit Defaults (Free Tier Protection)
+    GROQ_RPM_LIMIT: int = 15    # Max 15 requests per 60s on free tier
+    GEMINI_RPM_LIMIT: int = 15  # Max 15 requests per 60s on free tier
+
+    @computed_field
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """SQLAlchemy connection URL using the psycopg v3 driver."""
+        if self.DATABASE_URL:
+            return self.DATABASE_URL
+        return (
+            f"postgresql+psycopg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+    @computed_field
+    @property
+    def psycopg_database_url(self) -> str:
+        """Standard PostgreSQL URL for psycopg.connect() and LangGraph checkpointer."""
+        if self.LANGGRAPH_CHECKPOINT_DB_URL:
+            return self.LANGGRAPH_CHECKPOINT_DB_URL
+        if self.DATABASE_URL and self.DATABASE_URL.startswith("postgresql+psycopg://"):
+            return self.DATABASE_URL.replace("postgresql+psycopg://", "postgresql://", 1)
+        return (
+            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+
+settings = Settings()
