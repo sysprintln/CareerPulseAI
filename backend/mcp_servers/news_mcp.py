@@ -1,0 +1,156 @@
+import asyncio
+import re
+from typing import Any
+import feedparser
+import httpx
+from mcp.server.fastmcp import FastMCP
+from cache.redis_client import redis_cache
+from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items
+
+CACHE_KEY = "cache:mcp:ai_news"
+CACHE_TTL_SECONDS = 3600
+HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
+HN_ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
+
+AI_RSS_FEEDS: tuple[tuple[str, str], ...] = (
+    ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
+    ("MIT Tech Review AI", "https://www.technologyreview.com/topic/artificial-intelligence/feed"),
+    ("OpenAI News", "https://openai.com/news/rss.xml"),
+)
+
+AI_KEYWORDS = (
+    "ai",
+    "llm",
+    "gpt",
+    "claude",
+    "gemini",
+    "llama",
+    "deepfake",
+    "agent",
+    "openai",
+    "nvidia",
+)
+# Match whole words/tokens so substrings like "mail" or "agentic" don't cause false positives
+_AI_KEYWORD_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(kw) for kw in AI_KEYWORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+news_mcp = FastMCP("AI_News_MCP_Server")
+
+
+async def _fetch_rss_feed(
+    client: httpx.AsyncClient,
+    source_name: str,
+    feed_url: str,
+    max_entries: int = 4,
+) -> list[dict[str, Any]]:
+    """Fetch and normalize entries from a single RSS/Atom feed."""
+    try:
+        resp = await client.get(feed_url)
+        resp.raise_for_status()
+        parsed = feedparser.parse(resp.text)
+    except Exception:
+        return []
+
+    items: list[dict[str, Any]] = []
+    for entry in parsed.entries[:max_entries]:
+        raw_summary = entry.get("description") or entry.get("summary") or ""
+        items.append(
+            {
+                "source": source_name,
+                "title": (entry.get("title") or "").strip(),
+                "url": (entry.get("link") or "").strip(),
+                "summary": clean_html_to_text(raw_summary),
+                "category": "ai_news",
+            }
+        )
+    return items
+
+
+async def _fetch_hn_ai_stories(
+    client: httpx.AsyncClient,
+    limit: int = 5,
+    top_n: int = 40,
+) -> list[dict[str, Any]]:
+    """Fetch top Hacker News stories matching AI keywords."""
+    if limit <= 0:
+        return []
+
+    try:
+        resp = await client.get(HN_TOP_STORIES_URL)
+        resp.raise_for_status()
+        top_ids = resp.json()[:top_n]
+    except Exception:
+        return []
+
+    item_responses = await asyncio.gather(
+        *(client.get(HN_ITEM_URL.format(item_id=sid)) for sid in top_ids),
+        return_exceptions=True,
+    )
+
+    stories: list[dict[str, Any]] = []
+    for item_resp in item_responses:
+        if isinstance(item_resp, Exception) or item_resp.status_code != 200:
+            continue
+
+        try:
+            data = item_resp.json()
+        except Exception:
+            continue
+
+        title = (data or {}).get("title") or ""
+        url = (data or {}).get("url") or ""
+        if not title or not url:
+            continue
+
+        if _AI_KEYWORD_RE.search(title):
+            score = data.get("score", 0)
+            stories.append(
+                {
+                    "source": "HackerNews",
+                    "title": title.strip(),
+                    "url": url.strip(),
+                    "summary": f"Trending on HackerNews with {score} upvotes.",
+                    "category": "ai_news",
+                }
+            )
+            if len(stories) >= limit:
+                break
+
+    return stories
+
+
+@news_mcp.tool()
+async def fetch_latest_ai_news(
+    force_refresh: bool = False,
+    max_items: int = 10,
+) -> list[dict[str, Any]]:
+    """Fetch trending AI news from cache or live RSS and Hacker News feeds."""
+    if max_items <= 0:
+        return []
+
+    if not force_refresh:
+        cached = await redis_cache.get_fast_cache(CACHE_KEY)
+        if cached:
+            return cached[:max_items]
+
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        rss_batches, hn_stories = await asyncio.gather(
+            asyncio.gather(
+                *(_fetch_rss_feed(client, name, url) for name, url in AI_RSS_FEEDS)
+            ),
+            _fetch_hn_ai_stories(client, limit=5),
+        )
+
+    raw_items: list[dict[str, Any]] = [
+        item for batch in rss_batches for item in batch
+    ]
+    raw_items.extend(hn_stories)
+
+    fresh_news = await filter_and_cache_unseen_items(
+        CACHE_KEY,
+        raw_items,
+        ttl_seconds=CACHE_TTL_SECONDS,
+    )
+    return fresh_news[:max_items]
