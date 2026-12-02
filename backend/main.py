@@ -25,6 +25,7 @@ os.makedirs("assets/memes/templates", exist_ok=True)
 os.makedirs("assets/memes/generated", exist_ok=True)
 
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application startup and shutdown lifecycle."""

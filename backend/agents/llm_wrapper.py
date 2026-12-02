@@ -123,16 +123,16 @@ class RateLimitedGemini(ChatGoogleGenerativeAI):
 
 def get_llm_factory(temperature: float = 0.7) -> Runnable[Any, BaseMessage]:
     """
-    Constructs the primary Rate-Limited Llama-3.3-70B model chained to a
-    Rate-Limited Gemini-2.5-Flash fallback model.
+    Constructs the primary Rate-Limited Groq model chained to a
+    Rate-Limited Gemini fallback model using configured environment settings.
     """
     primary_llm = RateLimitedGroq(
-        model="llama-3.3-70b-versatile",
+        model=settings.GROQ_MODEL,
         api_key=settings.GROQ_API_KEY,
         temperature=temperature,
     )
     fallback_llm = RateLimitedGemini(
-        model="gemini-2.5-flash",
+        model=settings.GEMINI_MODEL,
         google_api_key=settings.GOOGLE_API_KEY,
         temperature=temperature,
     )
