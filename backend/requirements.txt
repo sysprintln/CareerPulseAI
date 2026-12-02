@@ -26,11 +26,9 @@ langchain-postgres==0.0.12
 langchain-huggingface==0.1.2
 
 # =====================================================
-# Embeddings & Local RAG
+# Embeddings (Gemini API via LangChain)
 # =====================================================
-sentence-transformers==3.3.1
-transformers==4.47.1
-torch>=2.5.0
+langchain-google-genai>=4.0.0,<5.0.0
 
 # =====================================================
 # Database

@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
+    EMBEDDING_MODEL: str = "models/gemini-embedding-001"
+    EMBEDDING_DIM: int = 384
+
     @computed_field
     @property
     def sqlalchemy_database_url(self) -> str:
