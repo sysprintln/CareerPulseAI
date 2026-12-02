@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     GROQ_RPM_LIMIT: int = 15    # Max 15 requests per 60s on free tier
     GEMINI_RPM_LIMIT: int = 15  # Max 15 requests per 60s on free tier
 
+    # LLM Model Names
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+
     @computed_field
     @property
     def sqlalchemy_database_url(self) -> str:
