@@ -92,6 +92,7 @@ class FeedbackRequest(BaseModel):
 
 class ApproveRequest(BaseModel):
     manual_text: str | None = Field(default=None, description="Optional manual text override before publishing.")
+    include_image: bool = True  # If False, meme image will be omitted from the LinkedIn post
 
 
 class MemeTemplateCoordinateSave(BaseModel):
