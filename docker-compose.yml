@@ -1,6 +1,12 @@
+x-backend-build: &backend-build
+  context: ./backend
+  dockerfile: Dockerfile
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    pull_policy: missing
+    init: true
     container_name: linkedin_ai_postgres
     restart: unless-stopped
     env_file:
@@ -22,6 +28,8 @@ services:
 
   redis:
     image: redis:7.4-alpine
+    pull_policy: missing
+    init: true
     container_name: linkedin_ai_redis
     restart: unless-stopped
     command: >
@@ -40,30 +48,28 @@ services:
       timeout: 3s
       retries: 5
 
-  # 3. FastAPI Core Backend Server
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
+    pull_policy: missing
+    init: true
     container_name: linkedin_ai_backend
     restart: unless-stopped
     env_file:
       - .env
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     volumes:
-      - ./backend/assets:/app/assets # Shared volume to persist templates and generated memes
+      - ./backend/assets:/app/assets
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
 
-  # 4. Celery Worker (Asynchronous Post Drafting & Scrapers)
   celery_worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
+    pull_policy: missing
+    init: true
     container_name: linkedin_ai_celery_worker
     restart: unless-stopped
     command: celery -A services.scheduler worker --loglevel=info --concurrency=1
@@ -72,16 +78,15 @@ services:
     volumes:
       - ./backend/assets:/app/assets
     depends_on:
-      redis:
-        condition: service_healthy
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
 
-  # 5. Celery Beat (Morning 8:00 AM Cron Scheduler)
   celery_beat:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
+    pull_policy: missing
+    init: true
     container_name: linkedin_ai_celery_beat
     restart: unless-stopped
     command: celery -A services.scheduler beat --loglevel=info
@@ -91,17 +96,19 @@ services:
       redis:
         condition: service_healthy
 
-  # 6. React Frontend Client (Nginx Reverse Proxy)
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+    pull_policy: missing
+    init: true
     container_name: linkedin_ai_frontend
     restart: unless-stopped
     ports:
-      - "3000:80" # Map Nginx port 80 to http://localhost:3000
+      - "${FRONTEND_PORT:-3000}:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_started
 
 volumes:
   postgres_data:

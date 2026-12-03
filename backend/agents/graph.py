@@ -15,6 +15,7 @@ from agents.meme_agent import generate_meme_concept
 from agents.prompts import CATEGORY_SYSTEM_PROMPTS
 from agents.state import PostState
 from cache.redis_client import redis_cache
+from config import settings
 from db.models import ContentCategory, MemeTemplate, Post, PostStatus, SessionLocal
 from db.vector_store import get_embedding, get_style_examples
 from mcp_servers.jobs_mcp import fetch_ai_jobs
@@ -369,3 +370,45 @@ async def publish_node(state: PostState) -> dict[str, Any]:
     )
 
     return {"status": "published", "linkedin_urn": urn}
+
+
+# Keep the async PostgreSQL checkpointer open for the process lifetime so
+# interrupt/resume state survives between API requests.
+_checkpointer_context = None
+_compiled_graph = None
+
+
+async def get_compiled_graph():
+    """Build and cache the HITL workflow with a PostgreSQL checkpointer."""
+    global _checkpointer_context, _compiled_graph
+
+    if _compiled_graph is not None:
+        return _compiled_graph
+
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from langgraph.graph import END, START, StateGraph
+
+    workflow = StateGraph(PostState)
+    workflow.add_node("ingest_and_tldr_node", ingest_and_tldr_node)
+    workflow.add_node("rag_retrieve_node", rag_retrieve_node)
+    workflow.add_node("draft_post_node", draft_post_node)
+    workflow.add_node("generate_meme_node", generate_meme_node)
+    workflow.add_node("human_review_node", human_review_node)
+    workflow.add_node("reviser_node", reviser_node)
+    workflow.add_node("publish_node", publish_node)
+
+    workflow.add_edge(START, "ingest_and_tldr_node")
+    workflow.add_edge("ingest_and_tldr_node", "rag_retrieve_node")
+    workflow.add_edge("rag_retrieve_node", "draft_post_node")
+    workflow.add_edge("draft_post_node", "generate_meme_node")
+    workflow.add_edge("generate_meme_node", "human_review_node")
+    workflow.add_edge("reviser_node", "human_review_node")
+    workflow.add_edge("publish_node", END)
+
+    _checkpointer_context = AsyncPostgresSaver.from_conn_string(
+        settings.psycopg_database_url
+    )
+    checkpointer = await _checkpointer_context.__aenter__()
+    await checkpointer.setup()
+    _compiled_graph = workflow.compile(checkpointer=checkpointer)
+    return _compiled_graph

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -42,8 +42,12 @@ async def generate_tldr_and_check_db(
     # 2. Generate the 5-bullet technical summary
     llm = get_llm_factory()
     messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=f"Title: {title}\nContent:\n{raw_content[:MAX_CONTENT_CHARS]}"),
+        HumanMessage(
+            content=(
+                f"Instructions: {SYSTEM_PROMPT}\n\n"
+                f"Title: {title}\nContent:\n{raw_content[:MAX_CONTENT_CHARS]}"
+            )
+        )
     ]
 
     logger.info("Generating TL;DR summary for: %.50s...", title)

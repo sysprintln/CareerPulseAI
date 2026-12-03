@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 from typing import Any
 import feedparser
@@ -29,6 +30,7 @@ _AI_JOB_KEYWORD_RE = re.compile(
 )
 
 jobs_mcp = FastMCP("AI_Jobs_MCP_Server")
+logger = logging.getLogger(__name__)
 
 
 def _format_salary(job: dict[str, Any]) -> str:
@@ -51,7 +53,8 @@ async def _fetch_remoteok_jobs(
         resp = await client.get(REMOTEOK_AI_URL)
         resp.raise_for_status()
         data = resp.json()
-    except Exception:
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("RemoteOK jobs request failed: %s", exc)
         return []
 
     # First element is a legal/metadata notice rather than a job posting
@@ -93,7 +96,8 @@ async def _fetch_wwr_jobs(
         resp = await client.get(WWR_AI_RSS)
         resp.raise_for_status()
         parsed = feedparser.parse(resp.text)
-    except Exception:
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("WeWorkRemotely jobs request failed: %s", exc)
         return []
 
     jobs: list[dict[str, Any]] = []
@@ -137,28 +141,35 @@ async def fetch_ai_jobs(
 ) -> list[dict[str, Any]]:
     """Fetch active AI/ML job opportunities from cache or remote job boards."""
     if max_items <= 0:
+        logger.warning("Ignoring invalid max_items=%s", max_items)
         return []
 
-    if not force_refresh:
-        cached = await redis_cache.get_fast_cache(CACHE_KEY)
-        if cached:
-            return cached[:max_items]
+    try:
+        if not force_refresh:
+            cached = await redis_cache.get_fast_cache(CACHE_KEY)
+            if cached:
+                logger.info("Returning %d cached AI jobs", min(len(cached), max_items))
+                return cached[:max_items]
 
-    headers = {"User-Agent": USER_AGENT}
-    async with httpx.AsyncClient(
-        timeout=12.0,
-        headers=headers,
-        follow_redirects=True,
-    ) as client:
-        remoteok_jobs, wwr_jobs = await asyncio.gather(
-            _fetch_remoteok_jobs(client),
-            _fetch_wwr_jobs(client),
+        headers = {"User-Agent": USER_AGENT}
+        async with httpx.AsyncClient(
+            timeout=12.0,
+            headers=headers,
+            follow_redirects=True,
+        ) as client:
+            remoteok_jobs, wwr_jobs = await asyncio.gather(
+                _fetch_remoteok_jobs(client),
+                _fetch_wwr_jobs(client),
+            )
+
+        raw_jobs: list[dict[str, Any]] = [*remoteok_jobs, *wwr_jobs]
+        fresh_jobs = await filter_and_cache_unseen_items(
+            CACHE_KEY,
+            raw_jobs,
+            ttl_seconds=CACHE_TTL_SECONDS,
         )
-
-    raw_jobs: list[dict[str, Any]] = [*remoteok_jobs, *wwr_jobs]
-    fresh_jobs = await filter_and_cache_unseen_items(
-        CACHE_KEY,
-        raw_jobs,
-        ttl_seconds=CACHE_TTL_SECONDS,
-    )
-    return fresh_jobs[:max_items]
+        logger.info("Fetched %d fresh AI jobs", len(fresh_jobs))
+        return fresh_jobs[:max_items]
+    except Exception:
+        logger.exception("AI jobs scraper failed")
+        return []

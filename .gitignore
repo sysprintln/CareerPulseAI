@@ -9,10 +9,17 @@ __pycache__/
 # Docker Volumes & Genrated Binary
 postgres_data/
 redis_data/
-backend/assets/memes/generated/*.png
-backend/assets/memes/generated/*.jpg
+assets/memes/generated/*.png
+assets/memes/generated/*.jpg
+
+assets/memes/templates/*.png
+assets/memes/templates/*.jpg
 
 # Frontend
 
 frontend/node_modules/
 frontend/dist/
+
+
+.codex_log_audit.txt
+

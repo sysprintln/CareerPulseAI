@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import time
 import uuid
@@ -16,6 +17,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from logging_config import configure_library_warning_filters, configure_logging
+
+configure_logging()
+configure_library_warning_filters()
+
 from agents.graph import get_compiled_graph
 from cache.redis_client import redis_cache
 from config import settings
@@ -24,6 +30,7 @@ from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news
 from mcp_servers.scams_mcp import fetch_ai_scams
+logger = logging.getLogger(__name__)
 
 # Ensure static asset directories exist before mounting StaticFiles
 os.makedirs("assets/memes/templates", exist_ok=True)
@@ -33,11 +40,20 @@ os.makedirs("assets/memes/generated", exist_ok=True)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application startup and shutdown lifecycle."""
-    print("Starting up LinkedIn AI Influencer API...")
-    init_db()
-    yield
-    print("Shutting down API and closing Redis connection pools...")
-    await redis_cache.close()
+    logger.info("Starting LinkedIn AI Influencer API")
+    try:
+        init_db()
+        logger.info("Database initialization completed")
+        yield
+    except Exception:
+        logger.exception("Application lifecycle failed")
+        raise
+    finally:
+        logger.info("Shutting down API and closing Redis connection pools")
+        try:
+            await redis_cache.close()
+        except Exception:
+            logger.exception("Failed to close Redis connection pools")
 
 
 app = FastAPI(
@@ -50,7 +66,7 @@ app = FastAPI(
 # Allow local React dev server origins to call the API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:3000","http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -115,6 +131,7 @@ async def system_stats_check(db: Session = Depends(get_db)) -> dict[str, Any]:
             "pgvector": "active" if ext_row else "missing",
         }
     except Exception as e:
+        logger.exception("PostgreSQL health check failed")
         stats["database"] = {"status": "disconnected", "error": str(e)}
 
     # 2. Check Redis latency
@@ -126,6 +143,7 @@ async def system_stats_check(db: Session = Depends(get_db)) -> dict[str, Any]:
             "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
         }
     except Exception as e:
+        logger.exception("Redis health check failed")
         stats["redis_cache"] = {"status": "disconnected", "error": str(e)}
 
     # 3. Check LLM rate-limiter token bucket status
@@ -145,6 +163,7 @@ async def system_stats_check(db: Session = Depends(get_db)) -> dict[str, Any]:
             ),
         }
     except Exception as e:
+        logger.exception("Rate-limit health check failed")
         stats["rate_limits"] = {"error": str(e)}
 
     if any(
@@ -178,36 +197,42 @@ async def linkedin_login():
 
 @app.get("/auth/linkedin/callback", tags=["LinkedIn OAuth2"])
 async def linkedin_callback(code: str):
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        # 1. Trade authorization code for access token
-        token_resp = await client.post(
-            "https://www.linkedin.com/oauth/v2/accessToken",
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": settings.LINKEDIN_REDIRECT_URI,
-                "client_id": settings.LINKEDIN_CLIENT_ID,
-                "client_secret": settings.LINKEDIN_CLIENT_SECRET,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        token_resp.raise_for_status()
-        token_data = token_resp.json()
-        access_token = token_data["access_token"]
+    logger.info("Processing LinkedIn OAuth callback")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            # 1. Trade authorization code for access token
+            token_resp = await client.post(
+                "https://www.linkedin.com/oauth/v2/accessToken",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": settings.LINKEDIN_REDIRECT_URI,
+                    "client_id": settings.LINKEDIN_CLIENT_ID,
+                    "client_secret": settings.LINKEDIN_CLIENT_SECRET,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            token_resp.raise_for_status()
+            token_data = token_resp.json()
+            access_token = token_data["access_token"]
 
-        # 2. Get UserInfo details to map target author_urn
-        info_resp = await client.get(
-            "https://api.linkedin.com/v2/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        info_resp.raise_for_status()
-        sub = info_resp.json()["sub"]
-        author_urn = f"urn:li:person:{sub}"
+            # 2. Get UserInfo details to map target author_urn
+            info_resp = await client.get(
+                "https://api.linkedin.com/v2/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            info_resp.raise_for_status()
+            sub = info_resp.json()["sub"]
+            author_urn = f"urn:li:person:{sub}"
 
-        await save_linkedin_credentials(
-            access_token, author_urn, token_data.get("expires_in", 5184000)
-        )
-        return {"message": "Success! LinkedIn token saved.", "author_urn": author_urn}
+            await save_linkedin_credentials(
+                access_token, author_urn, token_data.get("expires_in", 5184000)
+            )
+            logger.info("LinkedIn OAuth credentials saved | author_urn=%s", author_urn)
+            return {"message": "Success! LinkedIn token saved.", "author_urn": author_urn}
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logger.exception("LinkedIn OAuth callback failed: %s", exc)
+        raise HTTPException(status_code=502, detail="LinkedIn OAuth exchange failed") from exc
 
 
 # ------------------------------------------------------------------
@@ -254,8 +279,12 @@ async def trigger_new_draft(req: TriggerRequest):
         "status": "drafting",
     }
 
-    await graph.ainvoke(initial_state, config=config)
-    pending = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    try:
+        await graph.ainvoke(initial_state, config=config)
+        pending = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    except Exception as exc:
+        logger.exception("Draft workflow failed | thread_id=%s", thread_id)
+        raise HTTPException(status_code=503, detail="Unable to create draft") from exc
 
     return {
         "message": "Draft created and paused for human review",
@@ -291,11 +320,15 @@ async def submit_human_feedback(thread_id: str, req: FeedbackRequest):
     graph = await get_compiled_graph()
     config = {"configurable": {"thread_id": thread_id}}
 
-    await graph.ainvoke(
-        Command(resume={"action": "revise", "feedback": req.feedback}),
-        config=config,
-    )
-    updated = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    try:
+        await graph.ainvoke(
+            Command(resume={"action": "revise", "feedback": req.feedback}),
+            config=config,
+        )
+        updated = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    except Exception as exc:
+        logger.exception("Draft revision failed | thread_id=%s", thread_id)
+        raise HTTPException(status_code=503, detail="Unable to revise draft") from exc
 
     return {
         "message": "Draft revised!",
@@ -316,10 +349,14 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     graph = await get_compiled_graph()
     config = {"configurable": {"thread_id": thread_id}}
 
-    final_state = await graph.ainvoke(
-        Command(resume={"action": "approve", "manual_text": req.manual_text}),
-        config=config,
-    )
+    try:
+        final_state = await graph.ainvoke(
+            Command(resume={"action": "approve", "manual_text": req.manual_text}),
+            config=config,
+        )
+    except Exception as exc:
+        logger.exception("Draft approval/publication failed | thread_id=%s", thread_id)
+        raise HTTPException(status_code=503, detail="Unable to publish draft") from exc
 
     return {
         "message": "🚀 Published to LinkedIn!",
@@ -348,7 +385,11 @@ async def save_meme_template_coordinates(
     db: Session = Depends(get_db),
 ):
     """Saves drag-and-drop bounding box coordinates from the React Visual Meme Editor."""
-    await asyncio.to_thread(_save_meme_template_sync, db, tpl)
+    try:
+        await asyncio.to_thread(_save_meme_template_sync, db, tpl)
+    except Exception as exc:
+        logger.exception("Failed to save meme template coordinates | template_id=%s", tpl.id)
+        raise HTTPException(status_code=500, detail="Unable to save template coordinates") from exc
     return {
         "message": f"Saved coordinates for template '{tpl.name}'",
         "template_id": tpl.id,

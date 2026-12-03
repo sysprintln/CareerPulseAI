@@ -37,7 +37,7 @@ def get_embedding_model() -> GoogleGenerativeAIEmbeddings:
     )
     model = GoogleGenerativeAIEmbeddings(
         model=settings.EMBEDDING_MODEL,
-        output_dimensionality=settings.EMBEDDING_DIM,
+        google_api_key=settings.GOOGLE_API_KEY,
     )
     logger.info("Gemini embedding model initialized successfully.")
     return model
@@ -45,7 +45,10 @@ def get_embedding_model() -> GoogleGenerativeAIEmbeddings:
 
 def get_embedding(text_to_embed: str) -> List[float]:
     """Generates a normalized dense vector for the input text via Gemini Embeddings."""
-    raw_vector = get_embedding_model().embed_query(text_to_embed)
+    raw_vector = get_embedding_model().embed_query(
+        text_to_embed,
+        output_dimensionality=settings.EMBEDDING_DIM,
+    )
     return _normalize_l2(raw_vector)
 
 
@@ -78,7 +81,9 @@ def get_style_examples(
             stmt,
             {
                 "vector": vector_literal,
-                "category": category.value,
+                # SQLAlchemy's Enum stores member names unless configured with
+                # values_callable, so bind the database representation here.
+                "category": category.name,
                 "limit": limit,
             },
         ).scalars().all()

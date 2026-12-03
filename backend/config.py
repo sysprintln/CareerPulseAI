@@ -4,7 +4,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Resolve backend root directory regardless of current working directory
 BACKEND_DIR = Path(__file__).resolve().parent
-ENV_PATH = BACKEND_DIR / ".env"
+PROJECT_ROOT = BACKEND_DIR.parent
+ENV_PATH = next(
+    (path for path in (PROJECT_ROOT / ".env", BACKEND_DIR / ".env") if path.exists()),
+    PROJECT_ROOT / ".env",
+)
 
 
 class Settings(BaseSettings):
@@ -37,6 +41,7 @@ class Settings(BaseSettings):
     # Rate Limit Defaults (Free Tier Protection)
     GROQ_RPM_LIMIT: int = 15    # Max 15 requests per 60s on free tier
     GEMINI_RPM_LIMIT: int = 15  # Max 15 requests per 60s on free tier
+    LOG_LEVEL: str = "INFO"
 
     # LLM Model Names
     GROQ_MODEL: str = "openai/gpt-oss-120b"
@@ -60,14 +65,19 @@ class Settings(BaseSettings):
     @property
     def psycopg_database_url(self) -> str:
         """Standard PostgreSQL URL for psycopg.connect() and LangGraph checkpointer."""
-        if self.LANGGRAPH_CHECKPOINT_DB_URL:
-            return self.LANGGRAPH_CHECKPOINT_DB_URL
-        if self.DATABASE_URL and self.DATABASE_URL.startswith("postgresql+psycopg://"):
-            return self.DATABASE_URL.replace("postgresql+psycopg://", "postgresql://", 1)
-        return (
-            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
-            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-        )
+        database_url = self.LANGGRAPH_CHECKPOINT_DB_URL or self.DATABASE_URL
+        if not database_url:
+            database_url = (
+                f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+                f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+            )
+
+        # Psycopg expects the standard PostgreSQL scheme, not SQLAlchemy's
+        # driver-qualified URL scheme.
+        for sqlalchemy_scheme in ("postgresql+psycopg://", "postgresql+psycopg2://"):
+            if database_url.startswith(sqlalchemy_scheme):
+                return database_url.replace(sqlalchemy_scheme, "postgresql://", 1)
+        return database_url
 
 
 settings = Settings()

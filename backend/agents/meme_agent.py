@@ -56,53 +56,60 @@ class MemeConcept(BaseModel):
 
 def _extract_json_payload(raw_text: str) -> str:
     text = raw_text.strip()
-
     if text.startswith("```"):
         parts = text.split("```")
         if len(parts) >= 3:
             content = parts[1]
+            return content[4:].strip() if content.lower().startswith("json") else content.strip()
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if start != -1 and end > start else text
 
-            if content.lower().startswith("json"):
-                content = content[4:]
 
-            return content.strip()
+def _fallback_meme_concept(topic_tldr: str) -> MemeConcept:
+    """Return a usable local concept when both model providers are unavailable."""
+    compact_tldr = re.sub(r"\s+", " ", topic_tldr).strip()
+    if len(compact_tldr) > 120:
+        compact_tldr = f"{compact_tldr[:117].rstrip()}..."
+    return MemeConcept(
+        top_text="WHEN THE AI DEMO LOOKS PERFECT",
+        bottom_text=f"BUT PROD STILL SAYS: {compact_tldr}",
+        linkedin_caption="AI systems are impressive right up until production adds real-world constraints.",
+    )
 
-    start = text.find("{")
-    end = text.rfind("}")
 
-    if start != -1 and end != -1 and end > start:
-        return text[start:end + 1]
-
-    return text
+def _parse_meme_concept(raw_content: Any) -> MemeConcept:
+    if not isinstance(raw_content, str):
+        raise ValueError(f"Expected text response, got {type(raw_content).__name__}.")
+    return MemeConcept.model_validate(json.loads(_extract_json_payload(raw_content)))
 
 
 async def generate_meme_concept(topic_tldr: str, category: str) -> Dict[str, Any]:
-    """Generate a structured tech meme concept from a TL;DR summary and category."""
+    """Generate a meme concept while tolerating provider format/API failures."""
     if not topic_tldr.strip():
         raise ValueError("topic_tldr must not be empty.")
 
-    llm = get_llm_factory()
+    # Do not request provider-native JSON/tool schemas: the configured Groq
+    # reasoning model does not support them. Parse the explicitly requested
+    # JSON ourselves and keep a local fallback for provider outages.
+    llm = get_llm_factory(temperature=0)
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=f"Category: {category.strip()}\nTopic TL;DR:\n{topic_tldr.strip()}"),
     ]
 
     logger.info("Generating meme concept for category=%s", category)
-    response = await llm.ainvoke(messages)
-
-    raw_content = response.content if isinstance(response.content, str) else str(response.content)
-    json_payload = _extract_json_payload(raw_content)
-
-    try:
-        parsed = json.loads(json_payload)
-        validated = MemeConcept.model_validate(parsed)
-    except ValueError as exc:
-        logger.exception(
-            "Failed to parse meme concept JSON: %s | Raw: %s",
-            exc,
-            raw_content,
-            exc_info=True,
-        )
-        raise ValueError("LLM returned invalid meme concept JSON.") from exc
-
-    return validated.model_dump()
+    for attempt in range(2):
+        try:
+            response = await llm.ainvoke(messages)
+            return _parse_meme_concept(response.content).model_dump()
+        except Exception as exc:
+            if attempt == 0:
+                logger.warning("Invalid meme response; retrying with strict JSON instructions: %s", exc)
+                messages.append(HumanMessage(content=(
+                    "Your previous response was invalid. Return only one JSON object "
+                    "matching the schema exactly; do not return a number, prose, or markdown."
+                )))
+                continue
+            logger.exception("Meme concept generation failed after retry: %s", exc)
+            logger.warning("Using local meme concept fallback.")
+            return _fallback_meme_concept(topic_tldr).model_dump()

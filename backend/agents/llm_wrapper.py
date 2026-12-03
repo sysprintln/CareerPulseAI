@@ -1,13 +1,15 @@
 import asyncio
 import concurrent.futures
 import logging
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 
 from langchain_core.callbacks import (
     AsyncCallbackManagerForLLMRun,
     CallbackManagerForLLMRun,
+    Callbacks,
 )
-from langchain_core.messages import BaseMessage
+from langchain_core.caches import BaseCache
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -17,6 +19,18 @@ from cache.rate_limiter import rate_limiter
 from config import settings
 
 logger = logging.getLogger("llm_wrapper")
+
+
+def _groq_messages(messages: List[BaseMessage]) -> List[BaseMessage]:
+    """Flatten prompts into the single user message required by the Groq model endpoint."""
+    if len(messages) == 1 and isinstance(messages[0], HumanMessage):
+        return messages
+
+    prompt = "\n\n".join(
+        f"{message.type.upper()} MESSAGE:\n{message.content}"
+        for message in messages
+    )
+    return [HumanMessage(content=prompt)]
 
 
 def _acquire_token_sync(provider_name: str, rpm_limit: int) -> float:
@@ -59,7 +73,7 @@ class RateLimitedGroq(ChatGroq):
             tokens_remaining,
         )
         return await super()._agenerate(
-            messages, stop=stop, run_manager=run_manager, **kwargs
+            _groq_messages(messages), stop=stop, run_manager=run_manager, **kwargs
         )
 
     def _generate(
@@ -75,7 +89,7 @@ class RateLimitedGroq(ChatGroq):
             tokens_remaining,
         )
         return super()._generate(
-            messages, stop=stop, run_manager=run_manager, **kwargs
+            _groq_messages(messages), stop=stop, run_manager=run_manager, **kwargs
         )
 
 
@@ -119,6 +133,17 @@ class RateLimitedGemini(ChatGoogleGenerativeAI):
         return super()._generate(
             messages, stop=stop, run_manager=run_manager, **kwargs
         )
+
+
+# LangChain's pinned model classes retain forward references to these types.
+# Resolve them explicitly so subclasses remain constructible under Pydantic 2.11.
+_LANGCHAIN_MODEL_TYPES = {
+    "Union": Union,
+    "BaseCache": BaseCache,
+    "Callbacks": Callbacks,
+}
+RateLimitedGroq.model_rebuild(_types_namespace=_LANGCHAIN_MODEL_TYPES)
+RateLimitedGemini.model_rebuild(_types_namespace=_LANGCHAIN_MODEL_TYPES)
 
 
 def get_llm_factory(temperature: float = 0.7) -> Runnable[Any, BaseMessage]:

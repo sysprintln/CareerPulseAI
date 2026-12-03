@@ -1,10 +1,13 @@
 import hashlib
+import logging
 from typing import Any, Dict, List, Optional
 
 import orjson
 import redis.asyncio as aioredis
 
 from config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class RedisCacheManager:
@@ -18,6 +21,7 @@ class RedisCacheManager:
     PENDING_THREAD_TTL_SECONDS = 86400 * 7  # 7 days
 
     def __init__(self, redis_url: str = settings.REDIS_URL) -> None:
+        logger.info("Initializing Redis cache manager")
         self.pool = aioredis.ConnectionPool.from_url(
             redis_url,
             decode_responses=False,  # Keep raw bytes for fast orjson decoding
@@ -32,19 +36,31 @@ class RedisCacheManager:
         self, key: str, data: Any, ttl_seconds: int = 3600
     ) -> bool:
         """Serializes Python dicts/lists via `orjson` and saves to Redis with TTL."""
-        payload = orjson.dumps(data)
-        return bool(await self.client.setex(key, ttl_seconds, payload))
+        try:
+            payload = orjson.dumps(data)
+            return bool(await self.client.setex(key, ttl_seconds, payload))
+        except Exception:
+            logger.exception("Failed to set Redis cache entry | key=%s", key)
+            raise
 
     async def get_fast_cache(self, key: str) -> Optional[Any]:
         """Fetches bytes from Redis and deserializes via `orjson` in <1ms."""
-        raw_bytes = await self.client.get(key)
-        if raw_bytes is None:
-            return None
-        return orjson.loads(raw_bytes)
+        try:
+            raw_bytes = await self.client.get(key)
+            if raw_bytes is None:
+                return None
+            return orjson.loads(raw_bytes)
+        except Exception:
+            logger.exception("Failed to read Redis cache entry | key=%s", key)
+            raise
 
     async def delete_cache(self, key: str) -> int:
         """Deletes a cache entry by key."""
-        return int(await self.client.delete(key))
+        try:
+            return int(await self.client.delete(key))
+        except Exception:
+            logger.exception("Failed to delete Redis cache entry | key=%s", key)
+            raise
 
     # ------------------------------------------------------------------
     # 2. Sub-Millisecond URL Deduplication (SHA-256 + Redis Sets)
@@ -57,13 +73,21 @@ class RedisCacheManager:
     async def is_url_seen(self, url: str) -> bool:
         """O(1) check (<0.5ms) to verify if an article/job URL was already scraped."""
         url_hash = self.hash_url(url)
-        return bool(await self.client.sismember(self.SEEN_URLS_SET_KEY, url_hash))
+        try:
+            return bool(await self.client.sismember(self.SEEN_URLS_SET_KEY, url_hash))
+        except Exception:
+            logger.exception("Failed to check URL deduplication | hash=%s", url_hash)
+            raise
 
     async def mark_url_seen(self, url: str) -> str:
         """Marks a URL as seen in Redis and returns its SHA-256 hash."""
         url_hash = self.hash_url(url)
-        await self.client.sadd(self.SEEN_URLS_SET_KEY, url_hash)
-        return url_hash
+        try:
+            await self.client.sadd(self.SEEN_URLS_SET_KEY, url_hash)
+            return url_hash
+        except Exception:
+            logger.exception("Failed to mark URL as seen | hash=%s", url_hash)
+            raise
 
     # ------------------------------------------------------------------
     # 3. Write-Through Cache for Paused LangGraph HITL Drafts
@@ -81,11 +105,19 @@ class RedisCacheManager:
             thread_key, self.PENDING_THREAD_TTL_SECONDS, orjson.dumps(state_dict)
         )
         pipe.sadd(self.PENDING_THREADS_SET_KEY, thread_id.encode("utf-8"))
-        await pipe.execute()
+        try:
+            await pipe.execute()
+        except Exception:
+            logger.exception("Failed to cache pending workflow | thread_id=%s", thread_id)
+            raise
 
     async def get_all_pending_threads(self) -> List[Dict[str, Any]]:
         """Fetches all paused drafts waiting for human approval in a single MGET."""
-        raw_thread_ids = await self.client.smembers(self.PENDING_THREADS_SET_KEY)
+        try:
+            raw_thread_ids = await self.client.smembers(self.PENDING_THREADS_SET_KEY)
+        except Exception:
+            logger.exception("Failed to list pending workflow IDs")
+            raise
         if not raw_thread_ids:
             return []
 
@@ -116,12 +148,21 @@ class RedisCacheManager:
         pipe = self.client.pipeline()
         pipe.delete(f"thread:pending:{thread_id}")
         pipe.srem(self.PENDING_THREADS_SET_KEY, thread_id.encode("utf-8"))
-        await pipe.execute()
+        try:
+            await pipe.execute()
+        except Exception:
+            logger.exception("Failed to evict pending workflow | thread_id=%s", thread_id)
+            raise
 
     async def close(self) -> None:
         """Closes Redis client and disconnects the connection pool."""
-        await self.client.aclose()
-        await self.pool.disconnect()
+        try:
+            await self.client.aclose()
+            await self.pool.disconnect()
+            logger.info("Redis cache manager closed")
+        except Exception:
+            logger.exception("Failed to close Redis cache manager")
+            raise
 
 
 # Singleton instance for import across the backend

@@ -1,27 +1,48 @@
 import asyncio
 import faulthandler
+import logging
 from pathlib import Path
 import sys
 import time
-import traceback
 import uuid
+
+BACKEND_ROOT = Path(__file__).resolve().parent.parent
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from logging_config import configure_library_warning_filters, configure_logging
+
+configure_logging()
+configure_library_warning_filters()
+logger = logging.getLogger(__name__)
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class KeyCheckSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(Path(__file__).resolve().parent.parent / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    GROQ_API_KEY: str = ""
+    GOOGLE_API_KEY: str = ""
+    GROQ_MODEL: str = ""
+    GEMINI_MODEL: str = ""
 
 faulthandler.enable()
 
 
 def dbg(msg: str) -> None:
-    print(f"[DBG {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    logger.info(msg)
 
 
 dbg("Script started")
 dbg(f"__file__ = {Path(__file__).resolve()}")
 dbg(f"cwd      = {Path.cwd()}")
 
-BACKEND_ROOT = Path(__file__).resolve().parent.parent
 dbg(f"BACKEND_ROOT = {BACKEND_ROOT} (exists={BACKEND_ROOT.exists()})")
-
-if str(BACKEND_ROOT) not in sys.path:
-    sys.path.insert(0, str(BACKEND_ROOT))
 dbg(f"sys.path[0] = {sys.path[0]}")
 
 try:
@@ -29,6 +50,7 @@ try:
     from langgraph.types import Command
 
     dbg("Importing agents.graph.get_compiled_graph...")
+    from agents import graph as graph_module
     from agents.graph import get_compiled_graph
 
     dbg("Importing cache.redis_client.redis_cache...")
@@ -42,15 +64,21 @@ try:
 
     dbg("All project imports succeeded.")
 except Exception:
-    dbg("FAILED during module imports:")
-    traceback.print_exc(file=sys.stdout)
-    sys.stdout.flush()
+    logger.exception("Failed during module imports")
     sys.exit(1)
 
 
 async def verify_full_hitl_system(category: str = "ai_news") -> None:
     """Runs an end-to-end debug smoke test of LangGraph HITL pause, revision, Redis cache, and publish."""
     dbg("Entered verify_full_hitl_system()")
+
+    async def dry_run_publish_linkedin_post(
+        post_text: str, local_image_path: str | None = None
+    ) -> dict[str, str]:
+        dbg("Dry-run: LinkedIn publish suppressed by verification script.")
+        return {"linkedin_urn": "urn:li:share:verification-dry-run"}
+
+    graph_module.publish_linkedin_post = dry_run_publish_linkedin_post
 
     dbg("Calling init_db()...")
     init_db()
@@ -123,9 +151,7 @@ async def verify_full_hitl_system(category: str = "ai_news") -> None:
         )
         dbg("ALL STEPS PASSED!")
     except Exception:
-        dbg("ERROR inside verify_full_hitl_system():")
-        traceback.print_exc(file=sys.stdout)
-        sys.stdout.flush()
+        logger.exception("Error inside verify_full_hitl_system")
         raise
     finally:
         dbg("Closing redis_cache...")
@@ -136,10 +162,10 @@ async def verify_full_hitl_system(category: str = "ai_news") -> None:
 if __name__ == "__main__":
     dbg("__main__ block entered; starting asyncio.run()...")
     try:
+        if sys.platform == "win32":
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         asyncio.run(verify_full_hitl_system())
         dbg("asyncio.run() finished cleanly.")
     except Exception:
-        dbg("Top-level exception in __main__:")
-        traceback.print_exc(file=sys.stdout)
-        sys.stdout.flush()
+        logger.exception("Top-level verification failure")
         sys.exit(1)

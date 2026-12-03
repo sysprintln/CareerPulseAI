@@ -8,6 +8,9 @@ from celery.utils.log import get_task_logger
 
 from agents.graph import get_compiled_graph
 from config import settings
+from logging_config import configure_logging
+
+configure_logging()
 
 logger = get_task_logger(__name__)
 
@@ -79,7 +82,11 @@ def run_category_workflow(self, category: str) -> dict[str, Any]:
         logger.info("Workflow paused for HITL review | thread_id=%s", thread_id)
         return {"thread_id": thread_id, "category": category, "status": "paused_for_review"}
 
-    return _run_async(_execute())
+    try:
+        return _run_async(_execute())
+    except Exception:
+        logger.exception("Category workflow failed | category=%s retry=%s", category, self.request.retries)
+        raise
 
 
 @celery_app.task(name="services.scheduler.schedule_morning_batch")
@@ -88,20 +95,24 @@ def schedule_morning_batch() -> dict[str, Any]:
     Queues daily drafts spaced 60 seconds apart so free-tier LLM rate limits
     are never exceeded. All drafts will be waiting in the queue for review.
     """
-    queued_tasks = []
-    for idx, category in enumerate(MORNING_BATCH_CATEGORIES):
-        delay = idx * BATCH_STAGGER_SECONDS
-        async_result = run_category_workflow.apply_async(
-            args=[category],
-            countdown=delay,
-        )
-        queued_tasks.append(
-            {
-                "category": category,
-                "task_id": async_result.id,
-                "countdown_sec": delay,
-            }
-        )
+    try:
+        queued_tasks = []
+        for idx, category in enumerate(MORNING_BATCH_CATEGORIES):
+            delay = idx * BATCH_STAGGER_SECONDS
+            async_result = run_category_workflow.apply_async(
+                args=[category],
+                countdown=delay,
+            )
+            queued_tasks.append(
+                {
+                    "category": category,
+                    "task_id": async_result.id,
+                    "countdown_sec": delay,
+                }
+            )
 
-    logger.info("Scheduled %d morning drafts: %s", len(queued_tasks), queued_tasks)
-    return {"queued_count": len(queued_tasks), "tasks": queued_tasks}
+        logger.info("Scheduled %d morning drafts: %s", len(queued_tasks), queued_tasks)
+        return {"queued_count": len(queued_tasks), "tasks": queued_tasks}
+    except Exception:
+        logger.exception("Failed to schedule morning batch")
+        raise
