@@ -11,7 +11,12 @@ const API_BASE =
   (typeof process !== "undefined" && process.env?.REACT_APP_API_BASE) ||
   "http://localhost:8000";
 
+axios.defaults.withCredentials = true;
+
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [authenticatedEmail, setAuthenticatedEmail] = useState("");
   const [drafts, setDrafts] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [activeDraft, setActiveDraft] = useState(null);
@@ -53,6 +58,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    axios.get(`${API_BASE}/auth/google/session`)
+      .then(({ data }) => {
+        if (!active) return;
+        setIsAuthenticated(Boolean(data.authenticated));
+        setAuthenticatedEmail(data.email || "");
+      })
+      .catch(() => {
+        if (active) setIsAuthenticated(false);
+      })
+      .finally(() => {
+        if (active) setIsAuthLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const linkedInResult = params.get("linkedin");
     if (linkedInResult === "connected") {
@@ -61,8 +83,11 @@ export default function App() {
       showToast("success", "LinkedIn connected successfully.");
       window.history.replaceState({}, document.title, window.location.pathname);
     }
-    refreshLinkedInStatus();
-  }, [showToast, refreshLinkedInStatus]);
+    if (params.get("login") === "success") {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+    if (isAuthenticated) refreshLinkedInStatus();
+  }, [showToast, refreshLinkedInStatus, isAuthenticated]);
 
   const fetchPending = useCallback(
     async ({ autoSelectFirst = false, showSpinner = false } = {}) => {
@@ -96,8 +121,8 @@ export default function App() {
   );
 
   useEffect(() => {
-    fetchPending({ autoSelectFirst: true });
-  }, [fetchPending]);
+    if (isAuthenticated) fetchPending({ autoSelectFirst: true });
+  }, [fetchPending, isAuthenticated]);
 
   const handleTriggerNew = async (category) => {
     if (isGenerating || isActionBusy) return;
@@ -167,6 +192,17 @@ export default function App() {
     }
   };
 
+  const handleGoogleLogout = async () => {
+    try {
+      await axios.post(`${API_BASE}/auth/google/logout`);
+    } finally {
+      setIsAuthenticated(false);
+      setAuthenticatedEmail("");
+      setDrafts([]);
+      setActiveDraft(null);
+    }
+  };
+
   const handleLinkedInConnect = async () => {
     if (isLinkedInConnecting) return;
     setIsLinkedInConnecting(true);
@@ -180,6 +216,24 @@ export default function App() {
       setIsLinkedInConnecting(false);
     }
   };
+
+  if (isAuthLoading) {
+    return <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">Checking sign-in…</div>;
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
+        <section className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center shadow-xl">
+          <h1 className="text-xl font-semibold">AI Pulse Agent</h1>
+          <p className="mt-2 text-sm text-slate-400">Sign in with an authorized Google account to continue.</p>
+          <a href={`${API_BASE}/auth/google/login`} className="mt-6 inline-flex w-full items-center justify-center rounded-lg bg-white px-4 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-200">
+            Continue with Google
+          </a>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="flex h-screen bg-slate-950 overflow-hidden relative text-slate-100">
@@ -233,6 +287,8 @@ export default function App() {
           </span>
 
           <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-500">{authenticatedEmail}</span>
+            <button type="button" onClick={handleGoogleLogout} className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800">Sign out</button>
             {isLinkedInConnected ? (
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <CheckCircle2

@@ -1,16 +1,17 @@
 import asyncio
 import logging
 import os
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -66,7 +67,12 @@ app = FastAPI(
 # Allow local React dev server origins to call the API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000","http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=list({
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        settings.FRONTEND_URL.rstrip("/"),
+    }),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,6 +80,40 @@ app.add_middleware(
 
 # Serve generated memes and static templates directly in the browser
 app.mount("/static/memes", StaticFiles(directory="assets/memes"), name="static_memes")
+
+GOOGLE_SESSION_COOKIE = "ai_pulse_session"
+GOOGLE_STATE_COOKIE = "google_oauth_state"
+GOOGLE_SESSION_TTL_SECONDS = 8 * 60 * 60
+
+
+@app.middleware("http")
+async def require_google_session(request: Request, call_next):
+    """Require a server-side Google session for all routes except login and liveness."""
+    public_paths = {
+        "/health",
+        "/auth/google/login",
+        "/auth/google/callback",
+        "/auth/google/session",
+    }
+    if request.method == "OPTIONS" or request.url.path in public_paths:
+        return await call_next(request)
+
+    session_id = request.cookies.get(GOOGLE_SESSION_COOKIE, "")
+    if not session_id:
+        return JSONResponse({"detail": "Authentication required"}, status_code=401)
+
+    try:
+        email = await redis_cache.get_fast_cache(f"auth:google:session:{session_id}")
+    except Exception:
+        logger.exception("Google session lookup failed")
+        return JSONResponse({"detail": "Authentication service unavailable"}, status_code=503)
+    if not email:
+        response = JSONResponse({"detail": "Authentication required"}, status_code=401)
+        response.delete_cookie(GOOGLE_SESSION_COOKIE, path="/")
+        return response
+
+    request.state.user_email = email
+    return await call_next(request)
 
 
 # ------------------------------------------------------------------
@@ -103,6 +143,115 @@ class MemeTemplateCoordinateSave(BaseModel):
 
 
 # ------------------------------------------------------------------
+# Google OAuth Login
+# ------------------------------------------------------------------
+def _google_allowed_emails() -> set[str]:
+    return {
+        email.strip().lower()
+        for email in settings.GOOGLE_ALLOWED_EMAILS.split(",")
+        if email.strip()
+    }
+
+
+@app.get("/auth/google/login", tags=["Google OAuth2"])
+async def google_login():
+    if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
+        raise HTTPException(status_code=503, detail="Google OAuth is not configured")
+    state = secrets.token_urlsafe(32)
+    params = urlencode({
+        "client_id": settings.GOOGLE_CLIENT_ID,
+        "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    })
+    response = RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+    response.set_cookie(
+        GOOGLE_STATE_COOKIE, state, httponly=True, secure=settings.AUTH_COOKIE_SECURE,
+        samesite="lax", max_age=600, path="/auth/google",
+    )
+    return response
+
+
+@app.get("/auth/google/callback", tags=["Google OAuth2"])
+async def google_callback(request: Request, code: str, state: str):
+    expected_state = request.cookies.get(GOOGLE_STATE_COOKIE, "")
+    if not expected_state or not secrets.compare_digest(expected_state, state):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+    allowed_emails = _google_allowed_emails()
+    if not allowed_emails:
+        raise HTTPException(status_code=403, detail="No Google accounts are allowed")
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token_response = await client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": settings.GOOGLE_CLIENT_ID,
+                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                    "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+                    "grant_type": "authorization_code",
+                },
+            )
+            token_response.raise_for_status()
+            access_token = token_response.json()["access_token"]
+            user_response = await client.get(
+                "https://openidconnect.googleapis.com/v1/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            user_response.raise_for_status()
+            user = user_response.json()
+        email = str(user.get("email", "")).strip().lower()
+        if not user.get("email_verified") or email not in allowed_emails:
+            raise HTTPException(status_code=403, detail="This Google account is not authorized")
+        session_id = secrets.token_urlsafe(48)
+        await redis_cache.set_fast_cache(
+            f"auth:google:session:{session_id}", email,
+            ttl_seconds=GOOGLE_SESSION_TTL_SECONDS,
+        )
+        response = RedirectResponse(
+            f"{settings.FRONTEND_URL.rstrip('/')}/?login=success",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+        response.set_cookie(
+            GOOGLE_SESSION_COOKIE, session_id, httponly=True,
+            secure=settings.AUTH_COOKIE_SECURE, samesite="lax",
+            max_age=GOOGLE_SESSION_TTL_SECONDS, path="/",
+        )
+        response.delete_cookie(GOOGLE_STATE_COOKIE, path="/auth/google")
+        return response
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logger.exception("Google OAuth callback failed")
+        raise HTTPException(status_code=502, detail="Google sign-in failed") from exc
+
+
+@app.get("/auth/google/session", tags=["Google OAuth2"])
+async def google_session_status(request: Request) -> dict[str, Any]:
+    session_id = request.cookies.get(GOOGLE_SESSION_COOKIE, "")
+    if not session_id:
+        return {"authenticated": False}
+    try:
+        email = await redis_cache.get_fast_cache(f"auth:google:session:{session_id}")
+    except Exception:
+        logger.exception("Google session lookup failed")
+        raise HTTPException(status_code=503, detail="Authentication service unavailable")
+    return {"authenticated": bool(email), "email": email if email else None}
+
+
+@app.post("/auth/google/logout", tags=["Google OAuth2"])
+async def google_logout(request: Request):
+    session_id = request.cookies.get(GOOGLE_SESSION_COOKIE, "")
+    if session_id:
+        await redis_cache.delete_cache(f"auth:google:session:{session_id}")
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie(GOOGLE_SESSION_COOKIE, path="/")
+    return response
+
+
 # System Status Endpoints
 # ------------------------------------------------------------------
 @app.get("/health", tags=["System Status"])

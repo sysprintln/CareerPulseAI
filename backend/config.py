@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     LINKEDIN_REDIRECT_URI: str = "http://localhost:8000/auth/linkedin/callback"
     FRONTEND_URL: str = "http://localhost:3000"
 
+    # Google OAuth and private-app access control
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/auth/google/callback"
+    GOOGLE_ALLOWED_EMAILS: str = ""
+    AUTH_COOKIE_SECURE: bool = False
+
     # Free LLM APIs
     GROQ_API_KEY: str = ""
     GOOGLE_API_KEY: str = ""
