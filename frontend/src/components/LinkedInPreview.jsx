@@ -40,6 +40,7 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
   }
 
   const isModified = manualText !== (draft.draft_text || "");
+  const hasBoldMarkers = manualText.includes("**");
   const isTruncated = manualText.length > HOOK_FOLD_LIMIT;
   const hookPreview = manualText.slice(0, HOOK_FOLD_LIMIT);
   const charCount = manualText.length;
@@ -72,6 +73,16 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
           </span>
 
           <div className="flex items-center gap-2">
+            {hasBoldMarkers && (
+              <button
+                type="button"
+                onClick={() => setManualText(manualText.replace(/\*\*/g, ""))}
+                title="Remove Markdown bold markers from the post"
+                className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-800/80 text-amber-400 hover:bg-slate-800 transition cursor-pointer"
+              >
+                Remove bold markers
+              </button>
+            )}
             {isModified && (
               <button
                 type="button"

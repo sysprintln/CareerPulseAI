@@ -486,6 +486,9 @@ async def trigger_new_draft(req: TriggerRequest):
     try:
         await graph.ainvoke(initial_state, config=config)
         pending = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    except ValueError as exc:
+        logger.info("No fresh source available | category=%s | %s", req.category, exc)
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Draft workflow failed | thread_id=%s", thread_id)
         raise HTTPException(status_code=503, detail="Unable to create draft") from exc
@@ -502,6 +505,7 @@ async def list_pending_drafts():
     """Fetches all paused drafts directly from Redis in <10ms."""
     t0 = time.perf_counter()
     drafts = await redis_cache.get_all_pending_threads()
+    drafts.sort(key=lambda draft: draft.get("published_at") or draft.get("created_at") or "", reverse=True)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     return {

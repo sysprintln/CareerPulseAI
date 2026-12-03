@@ -5,7 +5,7 @@ import feedparser
 import httpx
 from mcp.server.fastmcp import FastMCP
 from cache.redis_client import redis_cache
-from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items
+from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items, normalize_published_at
 
 CACHE_KEY = "cache:mcp:ai_news"
 CACHE_TTL_SECONDS = 3600
@@ -62,6 +62,7 @@ async def _fetch_rss_feed(
                 "title": (entry.get("title") or "").strip(),
                 "url": (entry.get("link") or "").strip(),
                 "summary": clean_html_to_text(raw_summary),
+                "published_at": normalize_published_at(entry.get("published_parsed") or entry.get("updated_parsed") or entry.get("published") or entry.get("updated")),
                 "category": "ai_news",
             }
         )
@@ -112,6 +113,7 @@ async def _fetch_hn_ai_stories(
                     "title": title.strip(),
                     "url": url.strip(),
                     "summary": f"Trending on HackerNews with {score} upvotes.",
+                    "published_at": normalize_published_at(data.get("time")),
                     "category": "ai_news",
                 }
             )

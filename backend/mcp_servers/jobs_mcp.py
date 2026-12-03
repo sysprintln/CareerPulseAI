@@ -6,7 +6,7 @@ import feedparser
 import httpx
 from mcp.server.fastmcp import FastMCP
 from cache.redis_client import redis_cache
-from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items
+from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items, normalize_published_at
 
 CACHE_KEY = "cache:mcp:ai_jobs:india:v1"
 CACHE_TTL_SECONDS = 7200
@@ -100,6 +100,7 @@ async def _fetch_remoteok_jobs(
                 "tags": safe_tags,
                 "url": (job.get("url") or job.get("apply_url") or "").strip(),
                 "summary": summary,
+                "published_at": normalize_published_at(job.get("date") or job.get("epoch") or job.get("created_at")),
                 "category": "ai_jobs",
                 "india_priority": 0 if is_india else 1,
             }
@@ -155,6 +156,7 @@ async def _fetch_wwr_jobs(
                 "tags": ["Remote", "AI"],
                 "url": (entry.get("link") or "").strip(),
                 "summary": desc,
+                "published_at": normalize_published_at(entry.get("published_parsed") or entry.get("updated_parsed") or entry.get("published") or entry.get("updated")),
                 "category": "ai_jobs",
                 "india_priority": 0 if is_india else 1,
             }

@@ -89,9 +89,15 @@ class RedisCacheManager:
             logger.exception("Failed to mark URL as seen | hash=%s", url_hash)
             raise
 
-    # ------------------------------------------------------------------
-    # 3. Write-Through Cache for Paused LangGraph HITL Drafts
-    # ------------------------------------------------------------------
+    async def mark_url_seen_if_new(self, url: str) -> bool:
+        """Atomically mark a source URL seen; return False when already seen."""
+        url_hash = self.hash_url(url)
+        try:
+            return bool(await self.client.sadd(self.SEEN_URLS_SET_KEY, url_hash))
+        except Exception:
+            logger.exception("Failed to atomically mark URL as seen | hash=%s", url_hash)
+            raise
+
     async def cache_pending_thread(
         self, thread_id: str, state_dict: Dict[str, Any]
     ) -> None:

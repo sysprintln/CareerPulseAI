@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import uuid
+from datetime import datetime, timezone
 from textwrap import dedent
 from typing import Any, Literal
 
@@ -19,6 +20,7 @@ from config import settings
 from db.models import ContentCategory, MemeTemplate, Post, PostStatus, SessionLocal
 from db.vector_store import get_embedding, get_style_examples
 from mcp_servers.jobs_mcp import fetch_ai_jobs
+from mcp_servers.base_utils import normalize_source_url
 from mcp_servers.linkedin_mcp import publish_linkedin_post
 from mcp_servers.news_mcp import fetch_latest_ai_news
 from mcp_servers.scams_mcp import fetch_ai_scams
@@ -48,26 +50,19 @@ async def ingest_and_tldr_node(state: PostState) -> dict[str, Any]:
     category = state["category"]
 
     if category in ("ai_news", "tech_meme"):
-        items = await fetch_latest_ai_news(max_items=3)
+        items = await fetch_latest_ai_news(force_refresh=True, max_items=10)
     elif category == "ai_jobs":
-        items = await fetch_ai_jobs(max_items=3)
+        items = await fetch_ai_jobs(force_refresh=True, max_items=10)
     else:
-        items = await fetch_ai_scams(max_items=3)
+        items = await fetch_ai_scams(force_refresh=True, max_items=10)
 
-    chosen = (
-        items[0]
-        if items
-        else {
-            "title": "Open-Source AI Agents & LangGraph Adoption",
-            "url": f"https://example.com/{uuid.uuid4().hex[:6]}",
-            "summary": (
-                "Companies are rapidly adopting stateful human-in-the-loop AI workflows "
-                "using LangGraph, PostgreSQL pgvector, and Redis."
-            ),
-        }
-    )
-
-    await redis_cache.mark_url_seen(chosen["url"])
+    chosen = None
+    for candidate in items:
+        if await redis_cache.mark_url_seen_if_new(normalize_source_url(candidate["url"])):
+            chosen = candidate
+            break
+    if chosen is None:
+        raise ValueError(f"No fresh source available for category {category}. Please refresh the source feeds and retry.")
 
     with SessionLocal() as db:
         seen = await generate_tldr_and_check_db(
@@ -82,6 +77,7 @@ async def ingest_and_tldr_node(state: PostState) -> dict[str, Any]:
     return {
         "source_title": chosen["title"],
         "source_url": chosen["url"],
+        "published_at": chosen.get("published_at", ""),
         "source_tldr": tldr,
         "status": "drafting",
     }
@@ -255,6 +251,8 @@ async def human_review_node(state: PostState) -> Command[Literal["publish_node",
         "category": state["category"],
         "source_title": state.get("source_title", ""),
         "source_url": state.get("source_url", ""),
+        "published_at": state.get("published_at", ""),
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "draft_text": state["draft_text"],
         "meme_template_id": state.get("meme_template_id"),
         "meme_top_text": state.get("meme_top_text"),

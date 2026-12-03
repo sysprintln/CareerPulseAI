@@ -4,7 +4,7 @@ import feedparser
 import httpx
 from mcp.server.fastmcp import FastMCP
 from cache.redis_client import redis_cache
-from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items
+from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items, normalize_published_at
 
 CACHE_KEY = "cache:mcp:ai_scams"
 CACHE_TTL_SECONDS = 1800
@@ -59,6 +59,7 @@ async def _fetch_feed_scams(
                 "title": (entry.get("title") or "").strip(),
                 "url": (entry.get("link") or "").strip(),
                 "summary": clean_html_to_text(raw_html, max_chars=summary_max_chars),
+                "published_at": normalize_published_at(entry.get("published_parsed") or entry.get("updated_parsed") or entry.get("published") or entry.get("updated")),
                 "category": "ai_scam",
             }
         )

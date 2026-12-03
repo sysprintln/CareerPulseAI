@@ -13,6 +13,7 @@ class PostState(TypedDict):
     category: PostCategory
     source_title: str
     source_url: str
+    published_at: str
     source_tldr: str  # 5-bullet dense summary from Gemini/Groq
 
     # Generation & RAG context
