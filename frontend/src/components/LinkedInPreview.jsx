@@ -155,6 +155,17 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
               </div>
             )}
 
+            {draft.category === "ai_jobs" && draft.source_url && (
+              <a
+                href={draft.source_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 inline-block text-sm font-medium text-blue-700 underline break-all"
+              >
+                Job details &amp; source credit
+              </a>
+            )}
+
             {/* Mobile Hook Fold Preview */}
             <div className="mt-3 p-2.5 bg-amber-50 border border-amber-200/80 rounded-lg text-[11px] text-amber-900 leading-normal">
               <strong className="font-semibold">

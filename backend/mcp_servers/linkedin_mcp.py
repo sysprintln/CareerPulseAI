@@ -57,6 +57,11 @@ async def get_linkedin_credentials() -> dict[str, str]:
     """Load credentials, with explicitly configured environment credentials taking priority."""
     configured_token = (getattr(settings, "LINKEDIN_ACCESS_TOKEN", "") or "").strip()
     configured_author_urn = (getattr(settings, "LINKEDIN_AUTHOR_URN", "") or "").strip()
+    if configured_token and configured_author_urn:
+        return {
+            "access_token": configured_token,
+            "author_urn": configured_author_urn,
+        }
     cached: Any = await redis_cache.get_fast_cache(REDIS_LINKEDIN_AUTH_KEY)
     cached_token = (cached.get("access_token") or "").strip() if isinstance(cached, dict) else ""
     cached_urn = (cached.get("author_urn") or "").strip() if isinstance(cached, dict) else ""

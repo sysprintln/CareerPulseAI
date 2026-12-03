@@ -27,7 +27,7 @@ from cache.redis_client import redis_cache
 from config import settings
 from db.models import MemeTemplate, get_db, init_db
 from mcp_servers.jobs_mcp import fetch_ai_jobs
-from mcp_servers.linkedin_mcp import save_linkedin_credentials
+from mcp_servers.linkedin_mcp import get_linkedin_credentials, save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news
 from mcp_servers.scams_mcp import fetch_ai_scams
 logger = logging.getLogger(__name__)
@@ -182,6 +182,22 @@ async def system_stats_check(db: Session = Depends(get_db)) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # LinkedIn OAuth2 Endpoints
 # ------------------------------------------------------------------
+@app.get("/auth/linkedin/status", tags=["LinkedIn OAuth2"])
+async def linkedin_status() -> dict[str, bool]:
+    """Report whether publishing credentials are configured without exposing them."""
+    try:
+        credentials = await get_linkedin_credentials()
+    except Exception:
+        logger.exception("Unable to check LinkedIn credential status")
+        credentials = {}
+    return {
+        "connected": bool(
+            (credentials.get("access_token") or "").strip()
+            and (credentials.get("author_urn") or "").strip()
+        )
+    }
+
+
 @app.get("/auth/linkedin/login", tags=["LinkedIn OAuth2"])
 async def linkedin_login():
     scope = quote("openid profile email w_member_social w_organization_social r_organization_admin")

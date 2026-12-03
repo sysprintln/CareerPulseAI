@@ -130,6 +130,11 @@ async def draft_post_node(state: PostState) -> dict[str, Any]:
         HumanMessage(content=user_prompt),
     ])
     clean_draft = post_process_linkedin_text(str(resp.content))
+    if category == "ai_jobs":
+        source_url = (state.get("source_url") or "").strip()
+        source_credit = f"Job details & source: {source_url}"
+        if source_url and source_url not in clean_draft:
+            clean_draft = f"{clean_draft.rstrip()}\n\n{source_credit}"
     return {"draft_text": clean_draft}
 
 

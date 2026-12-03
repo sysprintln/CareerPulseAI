@@ -39,6 +39,19 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const refreshLinkedInStatus = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API_BASE}/auth/linkedin/status`);
+      const connected = Boolean(response.data?.connected);
+      setIsLinkedInConnected(connected);
+      setLinkedInStatus(connected ? "connected" : "disconnected");
+    } catch (err) {
+      setIsLinkedInConnected(false);
+      setLinkedInStatus("unavailable");
+      console.error("Failed to check LinkedIn connection:", err);
+    }
+  }, []);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const linkedInResult = params.get("linkedin");
@@ -48,7 +61,8 @@ export default function App() {
       showToast("success", "LinkedIn connected successfully.");
       window.history.replaceState({}, document.title, window.location.pathname);
     }
-  }, [showToast]);
+    refreshLinkedInStatus();
+  }, [showToast, refreshLinkedInStatus]);
 
   const fetchPending = useCallback(
     async ({ autoSelectFirst = false, showSpinner = false } = {}) => {

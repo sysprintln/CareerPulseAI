@@ -8,11 +8,21 @@ from mcp.server.fastmcp import FastMCP
 from cache.redis_client import redis_cache
 from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items
 
-CACHE_KEY = "cache:mcp:ai_jobs"
+CACHE_KEY = "cache:mcp:ai_jobs:india:v1"
 CACHE_TTL_SECONDS = 7200
 REMOTEOK_AI_URL = "https://remoteok.com/api?tags=ai,machine-learning,llm"
 WWR_AI_RSS = "https://weworkremotely.com/categories/remote-programming-jobs.rss"
 USER_AGENT = "linkedin-ai-influencer/1.0"
+
+INDIA_LOCATION_RE = re.compile(
+    r"\b(india|indian|bengaluru|bangalore|mumbai|new delhi|delhi|gurugram|gurgaon|"
+    r"hyderabad|pune|chennai|kolkata|noida|ahmedabad|jaipur|kochi)\b",
+    re.IGNORECASE,
+)
+WORLDWIDE_REMOTE_RE = re.compile(
+    r"\b(worldwide|anywhere|global remote|remote - global|remote worldwide)\b",
+    re.IGNORECASE,
+)
 
 AI_JOB_KEYWORDS = (
     "ai",
@@ -48,7 +58,7 @@ async def _fetch_remoteok_jobs(
     client: httpx.AsyncClient,
     limit: int = 11,
 ) -> list[dict[str, Any]]:
-    """Fetch AI/ML jobs from the RemoteOK JSON API."""
+    """Fetch AI/ML jobs from RemoteOK, prioritizing India and India-eligible remote roles."""
     try:
         resp = await client.get(REMOTEOK_AI_URL)
         resp.raise_for_status()
@@ -61,7 +71,7 @@ async def _fetch_remoteok_jobs(
     postings = data[1:] if isinstance(data, list) and len(data) > 1 else []
     jobs: list[dict[str, Any]] = []
 
-    for job in postings[:limit]:
+    for job in postings[: max(limit, 50)]:
         if not isinstance(job, dict):
             continue
         company = (job.get("company") or "").strip()
@@ -69,6 +79,15 @@ async def _fetch_remoteok_jobs(
         title = f"{role} at {company}".strip(" at") if (role or company) else ""
         tags = job.get("tags")
         safe_tags = list(tags[:5]) if isinstance(tags, list) else []
+        location = (job.get("location") or "").strip()
+        summary = clean_html_to_text(job.get("description", ""), max_chars=600)
+        location_context = f"{location} {title} {summary} {' '.join(map(str, safe_tags))}"
+        is_india = bool(INDIA_LOCATION_RE.search(location_context))
+        is_worldwide_remote = bool(WORLDWIDE_REMOTE_RE.search(location_context))
+        if not is_india and not is_worldwide_remote:
+            continue
+        verified_location = location or ("India" if is_india else "Remote, worldwide")
+        summary = f"Location: {verified_location}. {summary}".strip()
 
         jobs.append(
             {
@@ -76,11 +95,13 @@ async def _fetch_remoteok_jobs(
                 "title": title,
                 "company": company,
                 "role": role,
+                "location": verified_location,
                 "salary": _format_salary(job),
                 "tags": safe_tags,
                 "url": (job.get("url") or job.get("apply_url") or "").strip(),
-                "summary": clean_html_to_text(job.get("description", ""), max_chars=600),
+                "summary": summary,
                 "category": "ai_jobs",
+                "india_priority": 0 if is_india else 1,
             }
         )
 
@@ -108,6 +129,10 @@ async def _fetch_wwr_jobs(
 
         if not _AI_JOB_KEYWORD_RE.search(f"{title} {desc}"):
             continue
+        is_india = bool(INDIA_LOCATION_RE.search(f"{title} {desc}"))
+        is_worldwide_remote = bool(WORLDWIDE_REMOTE_RE.search(f"{title} {desc}"))
+        if not is_india and not is_worldwide_remote:
+            continue
 
         if ":" in title:
             company, role = [part.strip() for part in title.split(":", 1)]
@@ -117,17 +142,21 @@ async def _fetch_wwr_jobs(
             company = "Remote Co"
             role = title
 
+        location = "India" if is_india else "Remote, worldwide"
+        desc = f"Location: {location}. {desc}".strip()
         jobs.append(
             {
                 "source": "WeWorkRemotely",
                 "title": title,
                 "company": company,
                 "role": role,
+                "location": location,
                 "salary": "Remote / Competitive",
                 "tags": ["Remote", "AI"],
                 "url": (entry.get("link") or "").strip(),
                 "summary": desc,
                 "category": "ai_jobs",
+                "india_priority": 0 if is_india else 1,
             }
         )
 
@@ -163,12 +192,15 @@ async def fetch_ai_jobs(
             )
 
         raw_jobs: list[dict[str, Any]] = [*remoteok_jobs, *wwr_jobs]
+        raw_jobs.sort(key=lambda job: job.get("india_priority", 1))
+        for job in raw_jobs:
+            job.pop("india_priority", None)
         fresh_jobs = await filter_and_cache_unseen_items(
             CACHE_KEY,
             raw_jobs,
             ttl_seconds=CACHE_TTL_SECONDS,
         )
-        logger.info("Fetched %d fresh AI jobs", len(fresh_jobs))
+        logger.info("Fetched %d fresh India-focused AI jobs", len(fresh_jobs))
         return fresh_jobs[:max_items]
     except Exception:
         logger.exception("AI jobs scraper failed")
