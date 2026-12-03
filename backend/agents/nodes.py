@@ -1,0 +1,372 @@
+import asyncio
+import logging
+import os
+import uuid
+from textwrap import dedent
+from typing import Any, Literal
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.types import Command, interrupt
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from agents.llm_wrapper import get_llm_factory
+from agents.meme_agent import generate_meme_concept
+from agents.prompts import CATEGORY_SYSTEM_PROMPTS
+from agents.state import PostState
+from cache.redis_client import redis_cache
+from db.models import ContentCategory, MemeTemplate, Post, PostStatus, SessionLocal
+from db.vector_store import get_embedding, get_style_examples
+from mcp_servers.jobs_mcp import fetch_ai_jobs
+from mcp_servers.linkedin_mcp import publish_linkedin_post
+from mcp_servers.news_mcp import fetch_latest_ai_news
+from mcp_servers.scams_mcp import fetch_ai_scams
+from services.meme_editor import revise_meme_captions
+from services.meme_service import render_template_meme
+from services.pollinations_service import generate_pollinations_meme
+from services.post_processor import post_process_linkedin_text
+from services.tldr_service import generate_tldr_and_check_db
+
+logger = logging.getLogger("LangGraph_Nodes")
+
+
+class RevisionPlan(BaseModel):
+    """Structured output schema for routing human revision feedback."""
+
+    update_post_text: bool = Field(description="Whether the LinkedIn post copy needs changes.")
+    new_post_text: str | None = Field(default=None, description="Updated LinkedIn post text if requested.")
+    update_meme: bool = Field(description="Whether the meme top/bottom captions need changes.")
+    new_top_text: str | None = Field(default=None, description="Updated top meme text if requested.")
+    new_bottom_text: str | None = Field(default=None, description="Updated bottom meme text if requested.")
+
+
+# ------------------------------------------------------------------
+# 1. Ingestion & Smart TL;DR Node
+# ------------------------------------------------------------------
+async def ingest_and_tldr_node(state: PostState) -> dict[str, Any]:
+    category = state["category"]
+
+    if category in ("ai_news", "tech_meme"):
+        items = await fetch_latest_ai_news(max_items=3)
+    elif category == "ai_jobs":
+        items = await fetch_ai_jobs(max_items=3)
+    else:
+        items = await fetch_ai_scams(max_items=3)
+
+    chosen = (
+        items[0]
+        if items
+        else {
+            "title": "Open-Source AI Agents & LangGraph Adoption",
+            "url": f"[https://example.com/](https://example.com/){uuid.uuid4().hex[:6]}",
+            "summary": (
+                "Companies are rapidly adopting stateful human-in-the-loop AI workflows "
+                "using LangGraph, PostgreSQL pgvector, and Redis."
+            ),
+        }
+    )
+
+    await redis_cache.mark_url_seen(chosen["url"])
+
+    with SessionLocal() as db:
+        seen = await generate_tldr_and_check_db(
+            db=db,
+            url=chosen["url"],
+            title=chosen["title"],
+            raw_content=chosen["summary"],
+            category=ContentCategory(category),
+        )
+        tldr = seen.tldr_summary
+
+    return {
+        "source_title": chosen["title"],
+        "source_url": chosen["url"],
+        "source_tldr": tldr,
+        "status": "drafting",
+    }
+
+
+# ------------------------------------------------------------------
+# 2. pgvector RAG Style Retriever Node
+# ------------------------------------------------------------------
+def _fetch_rag_examples_sync(category: str, tldr: str) -> list[str]:
+    with SessionLocal() as db:
+        return get_style_examples(db, ContentCategory(category), tldr, limit=2)
+
+
+async def rag_retrieve_node(state: PostState) -> dict[str, Any]:
+    examples = await asyncio.to_thread(
+        _fetch_rag_examples_sync,
+        state["category"],
+        state["source_tldr"],
+    )
+    return {"rag_style_examples": examples}
+
+
+# ------------------------------------------------------------------
+# 3. Draft Post + Organic LinkedIn Spacing Node
+# ------------------------------------------------------------------
+async def draft_post_node(state: PostState) -> dict[str, Any]:
+    llm = get_llm_factory()
+    category = state["category"]
+    sys_prompt = CATEGORY_SYSTEM_PROMPTS.get(category, CATEGORY_SYSTEM_PROMPTS["ai_news"])
+    style_context = "\n---\n".join(state.get("rag_style_examples", [])) or "None provided."
+
+    user_prompt = dedent(f"""
+        Source Title: {state['source_title']}
+        Source Link: {state['source_url']}
+
+        Dense TL;DR Facts:
+        {state['source_tldr']}
+
+        Reference Viral Style Examples:
+        {style_context}
+
+        Write the final LinkedIn post now:
+    """).strip()
+
+    resp = await llm.ainvoke([
+        SystemMessage(content=sys_prompt),
+        HumanMessage(content=user_prompt),
+    ])
+    clean_draft = post_process_linkedin_text(str(resp.content))
+    return {"draft_text": clean_draft}
+
+
+# ------------------------------------------------------------------
+# 4. Free Meme Generator Node (Pillow + Pollinations Binary)
+# ------------------------------------------------------------------
+def _render_local_template_sync(
+    template_id: str,
+    output_path: str,
+    top_text: str,
+    bottom_text: str,
+) -> None:
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+    with SessionLocal() as db:
+        tpl = db.query(MemeTemplate).filter_by(id=template_id).first() or db.query(MemeTemplate).first()
+
+        if tpl:
+            if not os.path.exists(tpl.file_path):
+                os.makedirs(os.path.dirname(tpl.file_path), exist_ok=True)
+                Image.new("RGB", (700, 600), (45, 55, 72)).save(tpl.file_path)
+
+            render_template_meme(
+                template_path=tpl.file_path,
+                output_path=output_path,
+                box_coords=tpl.box_coordinates_json,
+                texts=[top_text, bottom_text],
+            )
+        else:
+            # Ultimate fallback if DB has zero templates seeded
+            Image.new("RGB", (700, 600), (45, 55, 72)).save(output_path)
+
+
+async def generate_meme_node(state: PostState) -> dict[str, Any]:
+    concept = await generate_meme_concept(state["source_tldr"], state["category"])
+
+    mode = concept.get("mode", "template")
+    template_id = concept.get("template_id", "drake_hotline")
+    top_text = concept.get("top_text", "WRITING BOILERPLATE CODE")
+    bottom_text = concept.get("bottom_text", "BUILDING LANGGRAPH AGENTS")
+
+    output_filename = f"meme_{state['thread_id']}_{uuid.uuid4().hex[:6]}.png"
+    output_path = f"assets/memes/generated/{output_filename}"
+
+    try:
+        if mode == "ai_custom" and concept.get("ai_image_prompt"):
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            await generate_pollinations_meme(
+                prompt=concept["ai_image_prompt"],
+                header_text=f"{top_text} — {bottom_text}",
+                output_path=output_path,
+            )
+        else:
+            await asyncio.to_thread(
+                _render_local_template_sync,
+                template_id,
+                output_path,
+                top_text,
+                bottom_text,
+            )
+    except Exception:
+        logger.exception("Meme generation failed; falling back to placeholder.")
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        await asyncio.to_thread(
+            lambda: Image.new("RGB", (700, 600), (45, 55, 72)).save(output_path)
+        )
+
+    updated_draft = state["draft_text"]
+    if state["category"] == "tech_meme" and concept.get("linkedin_caption"):
+        updated_draft = post_process_linkedin_text(concept["linkedin_caption"])
+
+    return {
+        "draft_text": updated_draft,
+        "meme_mode": mode,
+        "meme_template_id": template_id,
+        "meme_top_text": top_text,
+        "meme_bottom_text": bottom_text,
+        "meme_local_path": output_path,
+        "meme_web_url": f"/static/memes/generated/{output_filename}",
+    }
+
+
+# ------------------------------------------------------------------
+# 5. Human Review Interrupt + Redis Write-Through Cache
+# ------------------------------------------------------------------
+def _upsert_pending_post_sync(state: PostState) -> None:
+    with SessionLocal() as db:
+        existing = db.query(Post).filter_by(thread_id=state["thread_id"]).first()
+        if not existing:
+            db.add(
+                Post(
+                    thread_id=state["thread_id"],
+                    category=ContentCategory(state["category"]),
+                    source_url=state.get("source_url"),
+                    source_tldr=state.get("source_tldr"),
+                    draft_text=state["draft_text"],
+                    meme_template_id=state.get("meme_template_id"),
+                    meme_local_path=state.get("meme_local_path"),
+                    meme_top_text=state.get("meme_top_text"),
+                    meme_bottom_text=state.get("meme_bottom_text"),
+                    revision_count=state.get("revision_count", 0),
+                    status=PostStatus.PENDING_REVIEW,
+                )
+            )
+        else:
+            existing.draft_text = state["draft_text"]
+            existing.meme_local_path = state.get("meme_local_path")
+            existing.meme_top_text = state.get("meme_top_text")
+            existing.meme_bottom_text = state.get("meme_bottom_text")
+            existing.revision_count = state.get("revision_count", 0)
+            existing.status = PostStatus.PENDING_REVIEW
+        db.commit()
+
+
+async def human_review_node(state: PostState) -> Command[Literal["publish_node", "reviser_node"]]:
+    """
+    1. Mirrors current draft state into Redis for <10ms React dashboard loads.
+    2. Upserts the draft in PostgreSQL `posts`.
+    3. Calls LangGraph `interrupt()` to pause until the user approves or requests revisions.
+    """
+    pending_payload = {
+        "thread_id": state["thread_id"],
+        "category": state["category"],
+        "source_title": state.get("source_title", ""),
+        "source_url": state.get("source_url", ""),
+        "draft_text": state["draft_text"],
+        "meme_template_id": state.get("meme_template_id"),
+        "meme_top_text": state.get("meme_top_text"),
+        "meme_bottom_text": state.get("meme_bottom_text"),
+        "meme_web_url": state.get("meme_web_url"),
+        "revision_count": state.get("revision_count", 0),
+        "status": "pending_review",
+    }
+
+    await redis_cache.cache_pending_thread(state["thread_id"], pending_payload)
+    await asyncio.to_thread(_upsert_pending_post_sync, state)
+
+    human_decision = interrupt(pending_payload)
+    action = human_decision.get("action", "revise")
+
+    if action == "approve":
+        final_text = human_decision.get("manual_text") or state["draft_text"]
+        return Command(
+            goto="publish_node",
+            update={"draft_text": final_text, "status": "approved"},
+        )
+
+    return Command(
+        goto="reviser_node",
+        update={
+            "human_feedback": human_decision.get("feedback", ""),
+            "revision_count": state.get("revision_count", 0) + 1,
+            "status": "drafting",
+        },
+    )
+
+
+# ------------------------------------------------------------------
+# 6. Smart Reviser Node (Edits Post Text, Meme Captions, or Both)
+# ------------------------------------------------------------------
+async def reviser_node(state: PostState) -> dict[str, Any]:
+    llm = get_llm_factory().with_structured_output(RevisionPlan)
+    feedback = state.get("human_feedback", "")
+
+    router_prompt = (
+        "You are a revision assistant for a LinkedIn post & meme generator. "
+        "Analyze the human's revision instructions and determine whether to update "
+        "the LinkedIn post text, the meme captions, or both."
+    )
+    user_msg = dedent(f"""
+        Current LinkedIn Post:
+        {state['draft_text']}
+
+        Current Meme Top Text: {state.get('meme_top_text')}
+        Current Meme Bottom Text: {state.get('meme_bottom_text')}
+
+        Human Revision Instruction:
+        {feedback}
+    """).strip()
+
+    plan: RevisionPlan = await llm.ainvoke([
+        SystemMessage(content=router_prompt),
+        HumanMessage(content=user_msg),
+    ])
+
+    updates: dict[str, Any] = {}
+
+    if plan.update_post_text and plan.new_post_text:
+        updates["draft_text"] = post_process_linkedin_text(plan.new_post_text)
+
+    if plan.update_meme:
+        new_top = plan.new_top_text or state.get("meme_top_text") or ""
+        new_bottom = plan.new_bottom_text or state.get("meme_bottom_text") or ""
+
+        rev_meme = await asyncio.to_thread(
+            revise_meme_captions,
+            template_id=state.get("meme_template_id") or "drake_hotline",
+            new_top_text=new_top,
+            new_bottom_text=new_bottom,
+        )
+        updates.update({
+            "meme_top_text": new_top,
+            "meme_bottom_text": new_bottom,
+            "meme_local_path": rev_meme["local_path"],
+            "meme_web_url": rev_meme["web_url"],
+        })
+
+    return updates
+
+
+# ------------------------------------------------------------------
+# 7. Publish to LinkedIn + Evict Redis Cache + Save RAG Embedding
+# ------------------------------------------------------------------
+def _finalize_published_post_sync(thread_id: str, urn: str, draft_text: str) -> None:
+    embedding = get_embedding(draft_text)
+    with SessionLocal() as db:
+        post_record = db.query(Post).filter_by(thread_id=thread_id).first()
+        if post_record:
+            post_record.status = PostStatus.PUBLISHED
+            post_record.linkedin_urn = urn
+            post_record.embedding = embedding
+            db.commit()
+
+
+async def publish_node(state: PostState) -> dict[str, Any]:
+    pub_res = await publish_linkedin_post(
+        post_text=state["draft_text"],
+        local_image_path=state.get("meme_local_path"),
+    )
+    urn = pub_res.get("linkedin_urn", "urn:li:share:unknown")
+
+    await redis_cache.evict_pending_thread(state["thread_id"])
+    await asyncio.to_thread(
+        _finalize_published_post_sync,
+        state["thread_id"],
+        urn,
+        state["draft_text"],
+    )
+
+    return {"status": "published", "linkedin_urn": urn}

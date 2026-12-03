@@ -1,7 +1,9 @@
+import asyncio
 import os
 import time
+import uuid
 from contextlib import asynccontextmanager
-from typing import Any, Dict
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -9,12 +11,15 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from langgraph.types import Command
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from agents.graph import get_compiled_graph
 from cache.redis_client import redis_cache
 from config import settings
-from db.models import get_db, init_db
+from db.models import MemeTemplate, get_db, init_db
 from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news
@@ -23,7 +28,6 @@ from mcp_servers.scams_mcp import fetch_ai_scams
 # Ensure static asset directories exist before mounting StaticFiles
 os.makedirs("assets/memes/templates", exist_ok=True)
 os.makedirs("assets/memes/generated", exist_ok=True)
-
 
 
 @asynccontextmanager
@@ -56,19 +60,47 @@ app.add_middleware(
 app.mount("/static/memes", StaticFiles(directory="assets/memes"), name="static_memes")
 
 
+# ------------------------------------------------------------------
+# Request Schemas
+# ------------------------------------------------------------------
+PostCategoryLiteral = Literal["ai_news", "ai_jobs", "ai_scam", "tech_meme"]
+
+
+class TriggerRequest(BaseModel):
+    category: PostCategoryLiteral = "ai_news"
+
+
+class FeedbackRequest(BaseModel):
+    feedback: str = Field(..., min_length=1, description="Revision instructions for the draft or meme.")
+
+
+class ApproveRequest(BaseModel):
+    manual_text: str | None = Field(default=None, description="Optional manual text override before publishing.")
+
+
+class MemeTemplateCoordinateSave(BaseModel):
+    id: str
+    name: str
+    file_path: str
+    box_coordinates_json: list[dict[str, int | str]]
+
+
+# ------------------------------------------------------------------
+# System Status Endpoints
+# ------------------------------------------------------------------
 @app.get("/health", tags=["System Status"])
-async def health_check() -> Dict[str, Any]:
+async def health_check() -> dict[str, Any]:
     """Simple API liveness check."""
     return {"status": "healthy", "timestamp": time.time()}
 
 
 @app.get("/api/v1/system/stats", tags=["System Status"])
-async def system_stats_check(db: Session = Depends(get_db)) -> Dict[str, Any]:
+async def system_stats_check(db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Performs real-time health checks on PostgreSQL (including pgvector),
     verifies Redis cache speed, and checks LLM rate-limit token availability.
     """
-    stats: Dict[str, Any] = {}
+    stats: dict[str, Any] = {}
 
     # 1. Check PostgreSQL & pgvector health
     try:
@@ -127,6 +159,9 @@ async def system_stats_check(db: Session = Depends(get_db)) -> Dict[str, Any]:
     return stats
 
 
+# ------------------------------------------------------------------
+# LinkedIn OAuth2 Endpoints
+# ------------------------------------------------------------------
 @app.get("/auth/linkedin/login", tags=["LinkedIn OAuth2"])
 async def linkedin_login():
     scope = quote("openid profile email w_member_social")
@@ -175,6 +210,9 @@ async def linkedin_callback(code: str):
         return {"message": "Success! LinkedIn token saved.", "author_urn": author_urn}
 
 
+# ------------------------------------------------------------------
+# MCP Scraper Preview Endpoints
+# ------------------------------------------------------------------
 @app.get(
     "/api/v1/mcp/preview/{category}",
     tags=["MCP Scrapers"],
@@ -197,3 +235,121 @@ async def preview_scraper(category: str, force_refresh: bool = False):
             detail="Invalid Category",
         )
     return {"category": category, "count": len(items), "items": items}
+
+
+# ------------------------------------------------------------------
+# LangGraph HITL Workflow Endpoints
+# ------------------------------------------------------------------
+@app.post("/api/workflows/trigger", tags=["LangGraph HITL Workflows"])
+async def trigger_new_draft(req: TriggerRequest):
+    """Starts a new LangGraph draft pipeline and pauses at human_review_node."""
+    thread_id = f"{req.category}_{uuid.uuid4().hex[:8]}"
+    graph = await get_compiled_graph()
+    config = {"configurable": {"thread_id": thread_id}}
+
+    initial_state = {
+        "thread_id": thread_id,
+        "category": req.category,
+        "revision_count": 0,
+        "status": "drafting",
+    }
+
+    await graph.ainvoke(initial_state, config=config)
+    pending = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+
+    return {
+        "message": "Draft created and paused for human review",
+        "thread_id": thread_id,
+        "draft": pending,
+    }
+
+
+@app.get("/api/workflows/pending", tags=["LangGraph HITL Workflows"])
+async def list_pending_drafts():
+    """Fetches all paused drafts directly from Redis in <10ms."""
+    t0 = time.perf_counter()
+    drafts = await redis_cache.get_all_pending_threads()
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    return {
+        "count": len(drafts),
+        "redis_latency_ms": elapsed_ms,
+        "drafts": drafts,
+    }
+
+
+@app.post("/api/workflows/{thread_id}/feedback", tags=["LangGraph HITL Workflows"])
+async def submit_human_feedback(thread_id: str, req: FeedbackRequest):
+    """Resumes a paused LangGraph thread with revision instructions and loops back to review."""
+    existing = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No pending draft found for thread_id '{thread_id}'.",
+        )
+
+    graph = await get_compiled_graph()
+    config = {"configurable": {"thread_id": thread_id}}
+
+    await graph.ainvoke(
+        Command(resume={"action": "revise", "feedback": req.feedback}),
+        config=config,
+    )
+    updated = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+
+    return {
+        "message": "Draft revised!",
+        "draft": updated,
+    }
+
+
+@app.post("/api/workflows/{thread_id}/approve", tags=["LangGraph HITL Workflows"])
+async def approve_and_publish(thread_id: str, req: ApproveRequest):
+    """Resumes a paused LangGraph thread with 'approve' and publishes to LinkedIn."""
+    existing = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No pending draft found for thread_id '{thread_id}'.",
+        )
+
+    graph = await get_compiled_graph()
+    config = {"configurable": {"thread_id": thread_id}}
+
+    final_state = await graph.ainvoke(
+        Command(resume={"action": "approve", "manual_text": req.manual_text}),
+        config=config,
+    )
+
+    return {
+        "message": "🚀 Published to LinkedIn!",
+        "linkedin_urn": final_state.get("linkedin_urn"),
+        "status": final_state.get("status"),
+    }
+
+
+# ------------------------------------------------------------------
+# Visual Meme Coordinate Editor Endpoints
+# ------------------------------------------------------------------
+def _save_meme_template_sync(db: Session, tpl: MemeTemplateCoordinateSave) -> None:
+    record = MemeTemplate(
+        id=tpl.id,
+        name=tpl.name,
+        file_path=tpl.file_path,
+        box_coordinates_json=tpl.box_coordinates_json,
+    )
+    db.merge(record)
+    db.commit()
+
+
+@app.post("/api/memes/templates", tags=["Visual Meme Coordinate Editor"])
+async def save_meme_template_coordinates(
+    tpl: MemeTemplateCoordinateSave,
+    db: Session = Depends(get_db),
+):
+    """Saves drag-and-drop bounding box coordinates from the React Visual Meme Editor."""
+    await asyncio.to_thread(_save_meme_template_sync, db, tpl)
+    return {
+        "message": f"Saved coordinates for template '{tpl.name}'",
+        "template_id": tpl.id,
+    }

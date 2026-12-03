@@ -17,18 +17,14 @@ langgraph-checkpoint-postgres==2.0.9
 # =====================================================
 # LangChain Ecosystem
 # =====================================================
+
 langchain==0.3.13
 langchain-core==0.3.28
 langchain-community==0.3.13
 langchain-groq==0.2.2
-langchain-google-genai==2.0.7
 langchain-postgres==0.0.12
 langchain-huggingface==0.1.2
-
-# =====================================================
-# Embeddings (Gemini API via LangChain)
-# =====================================================
-langchain-google-genai>=4.0.0,<5.0.0
+langchain-google-genai>=2.0.7,<2.1.0
 
 # =====================================================
 # Database

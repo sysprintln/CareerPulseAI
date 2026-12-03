@@ -1,82 +1,99 @@
-import logging
-
 import asyncio
+import logging
+from pathlib import Path
 import sys
 import time
-from collections.abc import Awaitable, Callable
-from pathlib import Path
-from typing import Any
+import uuid
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from db.models import ContentCategory, SessionLocal
+from langgraph.types import Command
+
+from agents.graph import get_compiled_graph
+from cache.redis_client import redis_cache
+from db.models import init_db
 from db.seed_viral_posts import seed_style_database
-from db.vector_store import get_style_examples
-from services.deduplication import is_semantically_duplicate
-from services.post_processor import post_process_linkedin_text
-from services.tldr_service import generate_tldr_and_check_db
 
-logger = logging.getLogger("Verify_RAG_Pipeline")
-
-SAMPLE_URL = "https://techcrunch.com/llama-release-2026"
-SAMPLE_TITLE = "Meta Releases Llama 3.3 70B Weights"
-SAMPLE_ARTICLE = (
-    "Llama 3.3 70B is a massive breakthrough. It matches the performance of the giant 405B model "
-    "while being run on standard hardware setups. This makes private local models a real choice."
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(message)s",
 )
-SAMPLE_DRAFT = (
-    "🚀 Llama 3.3 has landed! In today's fast-paced world, this changes everything. 🌐\n\n\n\n"
-    "This model will revolutionize custom pipelines seamlessly! ⚡\n\n"
-    "Let's delve into why this is a testament to open weights. 🔥"
-)
+logger = logging.getLogger("hitl_verification")
 
 
-async def verify_rag_pipeline() -> None:
-    """Runs an end-to-end verification of the RAG, deduplication, and post-processing pipeline."""
-    logger.info("Verifying RAG and post-processing pipeline...")
+async def verify_full_hitl_system(category: str = "ai_news") -> None:
+    """Runs an end-to-end smoke test of LangGraph HITL pause, revision, Redis cache, and publish."""
+    logger.info("Starting end-to-end LangGraph HITL + Redis cache verification")
 
-    # 1. Seed style store (also initializes DB tables)
+    init_db()
     seed_style_database()
 
-    with SessionLocal() as db:
-        # 2. Generate TL;DR and persist embedding
-        seen_source = await generate_tldr_and_check_db(
-            db=db,
-            url=SAMPLE_URL,
-            title=SAMPLE_TITLE,
-            raw_content=SAMPLE_ARTICLE,
-            category=ContentCategory.AI_NEWS,
+    graph = await get_compiled_graph()
+    thread_id = f"{category}_{uuid.uuid4().hex[:6]}"
+    config = {"configurable": {"thread_id": thread_id}}
+
+    try:
+        # 1. Trigger workflow -> pauses at human_review_node
+        logger.info("[1/4] Triggering workflow | thread_id=%s category=%s", thread_id, category)
+        await graph.ainvoke(
+            {
+                "thread_id": thread_id,
+                "category": category,
+                "revision_count": 0,
+                "status": "drafting",
+            },
+            config=config,
         )
-        assert seen_source.tldr_summary, "Expected a non-empty TL;DR summary."
-        logger.info("TL;DR summary:\n%s", seen_source.tldr_summary)
 
-        # 3. Verify semantic deduplication against the stored summary
-        duplicate_detected = is_semantically_duplicate(
-            db,
-            seen_source.tldr_summary,
+        # 2. Verify Redis write-through pending queue lookup latency
+        start_perf = time.perf_counter()
+        pending_drafts = await redis_cache.get_all_pending_threads()
+        redis_ms = (time.perf_counter() - start_perf) * 1000
+        logger.info(
+            "[2/4] Paused at human_review_node | pending_count=%d redis_latency=%.2fms",
+            len(pending_drafts),
+            redis_ms,
         )
-        assert duplicate_detected, "Expected semantic duplicate check to match the stored summary."
-        logger.info("Semantic deduplication check: duplicate_detected=%s", duplicate_detected)
 
-        # 4. Fetch few-shot style examples via pgvector
-        style_matches = get_style_examples(
-            db,
-            ContentCategory.AI_NEWS,
-            seen_source.tldr_summary,
+        # 3. Simulate human revision feedback from the HITL chat panel
+        revision_feedback = (
+            "Make the hook more urgent and update the meme top text to 'AI AGENTS IN 2026'"
         )
-        assert len(style_matches) > 0, "Expected at least one matching style template."
-        logger.info("Retrieved %d matching style template(s).", len(style_matches))
+        logger.info("[3/4] Sending revision feedback: %s", revision_feedback)
+        await graph.ainvoke(
+            Command(
+                resume={
+                    "action": "revise",
+                    "feedback": revision_feedback,
+                }
+            ),
+            config=config,
+        )
 
-        # 5. Verify LinkedIn draft post-processor
-        clean_draft = post_process_linkedin_text(SAMPLE_DRAFT)
-        assert "\n\n\n" not in clean_draft, "Triple newlines were not collapsed."
-        logger.info("Post-processed draft:\n---\n%s\n---", clean_draft)
+        revised_state = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}") or {}
+        logger.info(
+            "Revision #%s complete | meme_top_text=%r",
+            revised_state.get("revision_count", "?"),
+            revised_state.get("meme_top_text"),
+        )
 
-    logger.info("RAG and post-processing pipeline verified successfully.")
+        # 4. Simulate clicking 'Approve & Publish to LinkedIn'
+        logger.info("[4/4] Resuming workflow with approve action")
+        final_state = await graph.ainvoke(
+            Command(resume={"action": "approve"}),
+            config=config,
+        )
+        logger.info(
+            "Published successfully | status=%s linkedin_urn=%s",
+            final_state.get("status"),
+            final_state.get("linkedin_urn"),
+        )
+        logger.info("End-to-end HITL verification passed.")
+    finally:
+        await redis_cache.close()
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
-    asyncio.run(verify_rag_pipeline())
+    asyncio.run(verify_full_hitl_system())

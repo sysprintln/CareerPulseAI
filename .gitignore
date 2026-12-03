@@ -4,6 +4,7 @@ venv/
 .venv/
 __pycache__/
 *.pyc
+.vscode
 
 # Docker Volumes & Genrated Binary
 postgres_data/
