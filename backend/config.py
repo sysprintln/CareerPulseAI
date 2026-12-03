@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     REDIS_PORT: int = 6379
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # LinkedIn OAuth2
+    LINKEDIN_CLIENT_ID: str = ""
+    LINKEDIN_CLIENT_SECRET: str = ""
+    LINKEDIN_ACCESS_TOKEN: str = ""
+    LINKEDIN_AUTHOR_URN: str = ""
+    LINKEDIN_REDIRECT_URI: str = "http://localhost:8000/auth/linkedin/callback"
+    FRONTEND_URL: str = "http://localhost:3000"
+
     # Free LLM APIs
     GROQ_API_KEY: str = ""
     GOOGLE_API_KEY: str = ""

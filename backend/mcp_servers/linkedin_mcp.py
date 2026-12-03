@@ -12,6 +12,8 @@ DEFAULT_TOKEN_TTL_SECONDS = 5_184_000  # 60 days
 
 LINKEDIN_REGISTER_UPLOAD_URL = "https://api.linkedin.com/v2/assets?action=registerUpload"
 LINKEDIN_UGC_POSTS_URL = "https://api.linkedin.com/v2/ugcPosts"
+LINKEDIN_REST_POSTS_URL = "https://api.linkedin.com/rest/posts"
+LINKEDIN_REST_VERSION = "202601"
 FEEDSHARE_IMAGE_RECIPE = "urn:li:digitalmediaRecipe:feedshare-image"
 
 linkedin_mcp = FastMCP("LinkedIn_Publisher_MCP_Server")
@@ -52,22 +54,16 @@ async def save_linkedin_credentials(
 
 
 async def get_linkedin_credentials() -> dict[str, str]:
-    """Load LinkedIn credentials, preferring Redis cache over settings."""
+    """Load credentials, with explicitly configured environment credentials taking priority."""
+    configured_token = (getattr(settings, "LINKEDIN_ACCESS_TOKEN", "") or "").strip()
+    configured_author_urn = (getattr(settings, "LINKEDIN_AUTHOR_URN", "") or "").strip()
     cached: Any = await redis_cache.get_fast_cache(REDIS_LINKEDIN_AUTH_KEY)
-    if isinstance(cached, dict):
-        cached_token = (cached.get("access_token") or "").strip()
-        cached_urn = (cached.get("author_urn") or "").strip()
-        if cached_token and cached_urn:
-            return {
-                "access_token": cached_token,
-                "author_urn": cached_urn,
-            }
-
+    cached_token = (cached.get("access_token") or "").strip() if isinstance(cached, dict) else ""
+    cached_urn = (cached.get("author_urn") or "").strip() if isinstance(cached, dict) else ""
     return {
-        "access_token": (getattr(settings, "LINKEDIN_ACCESS_TOKEN", "") or "").strip(),
-        "author_urn": (getattr(settings, "LINKEDIN_AUTHOR_URN", "") or "").strip(),
+        "access_token": configured_token or cached_token,
+        "author_urn": configured_author_urn or cached_urn,
     }
-
 
 async def _upload_binary_image(
     client: httpx.AsyncClient,
@@ -168,20 +164,37 @@ async def publish_linkedin_post(
         if media_list:
             share_content["media"] = media_list
 
-        payload = {
-            "author": author_urn,
-            "lifecycleState": "PUBLISHED",
-            "specificContent": {
-                "com.linkedin.ugc.ShareContent": share_content,
-            },
-            "visibility": {
-                "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
-            },
-        }
-
+        if has_image:
+            payload = {
+                "author": author_urn,
+                "lifecycleState": "PUBLISHED",
+                "specificContent": {
+                    "com.linkedin.ugc.ShareContent": share_content,
+                },
+                "visibility": {
+                    "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
+                },
+            }
+            post_url = LINKEDIN_UGC_POSTS_URL
+            post_headers = _linkedin_headers(access_token)
+        else:
+            payload = {
+                "author": author_urn,
+                "commentary": clean_text,
+                "visibility": "PUBLIC",
+                "distribution": {"feedDistribution": "MAIN_FEED"},
+                "lifecycleState": "PUBLISHED",
+            }
+            post_url = LINKEDIN_REST_POSTS_URL
+            post_headers = {
+                "Authorization": f"Bearer {access_token}",
+                "LinkedIn-Version": LINKEDIN_REST_VERSION,
+                "X-Restli-Protocol-Version": "2.0.0",
+                "Content-Type": "application/json",
+            }
         resp = await client.post(
-            LINKEDIN_UGC_POSTS_URL,
-            headers=_linkedin_headers(access_token),
+            post_url,
+            headers=post_headers,
             json=payload,
         )
         resp.raise_for_status()

@@ -184,7 +184,7 @@ async def system_stats_check(db: Session = Depends(get_db)) -> dict[str, Any]:
 # ------------------------------------------------------------------
 @app.get("/auth/linkedin/login", tags=["LinkedIn OAuth2"])
 async def linkedin_login():
-    scope = quote("openid profile email w_member_social")
+    scope = quote("openid profile email w_member_social w_organization_social r_organization_admin")
     redirect_uri = quote(settings.LINKEDIN_REDIRECT_URI, safe="")
     auth_url = (
         f"https://www.linkedin.com/oauth/v2/authorization"
@@ -224,13 +224,17 @@ async def linkedin_callback(code: str):
             )
             info_resp.raise_for_status()
             sub = info_resp.json()["sub"]
-            author_urn = f"urn:li:person:{sub}"
+            profile_author_urn = f"urn:li:person:{sub}"
+            author_urn = settings.LINKEDIN_AUTHOR_URN.strip() or profile_author_urn
 
             await save_linkedin_credentials(
                 access_token, author_urn, token_data.get("expires_in", 5184000)
             )
             logger.info("LinkedIn OAuth credentials saved | author_urn=%s", author_urn)
-            return {"message": "Success! LinkedIn token saved.", "author_urn": author_urn}
+            return RedirectResponse(
+                url=f"{settings.FRONTEND_URL.rstrip('/')}/?linkedin=connected",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         logger.exception("LinkedIn OAuth callback failed: %s", exc)
         raise HTTPException(status_code=502, detail="LinkedIn OAuth exchange failed") from exc
@@ -350,9 +354,35 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     graph = await get_compiled_graph()
     config = {"configurable": {"thread_id": thread_id}}
 
+    # If include_image is False, clear the meme local path before publishing
+    if not req.include_image:
+        # Update the pending post in Redis to clear the image
+        await redis_cache.cache_pending_thread(
+            existing.get("thread_id", thread_id),
+            {
+                **existing,
+                "meme_local_path": None,
+                "meme_web_url": None,
+            },
+        )
+        # Also update the database record
+        from db.models import SessionLocal, Post
+        from agents.state import PostStatus
+        with SessionLocal() as db:
+            post_record = db.query(Post).filter_by(thread_id=thread_id).first()
+            if post_record:
+                post_record.meme_local_path = None
+                post_record.meme_web_url = None
+                db.commit()
+
+    # Resume the workflow with approve action
+    resume_payload = {"action": "approve", "manual_text": req.manual_text}
+    if not req.include_image:
+        resume_payload["remove_image"] = True
+
     try:
         final_state = await graph.ainvoke(
-            Command(resume={"action": "approve", "manual_text": req.manual_text}),
+            Command(resume=resume_payload),
             config=config,
         )
     except Exception as exc:

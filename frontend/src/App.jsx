@@ -23,18 +23,32 @@ export default function App() {
 
   const [redisLatency, setRedisLatency] = useState(null);
   const [showMemeEditor, setShowMemeEditor] = useState(false);
-  const [toast, setToast] = useState(null); // { type: "success" | "error", message: string }
+  const [toast, setToast] = useState(null);
+  const [isLinkedInConnected, setIsLinkedInConnected] = useState(false);
+  const [linkedInStatus, setLinkedInStatus] = useState("disconnected");
+  const [includeImage, setIncludeImage] = useState(true);
+  const [isLinkedInConnecting, setIsLinkedInConnecting] = useState(false);
 
   const showToast = useCallback((type, message) => {
     setToast({ type, message });
   }, []);
 
-  // Auto-dismiss toast after 5 seconds
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linkedInResult = params.get("linkedin");
+    if (linkedInResult === "connected") {
+      setIsLinkedInConnected(true);
+      setLinkedInStatus("connected");
+      showToast("success", "LinkedIn connected successfully.");
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, [showToast]);
 
   const fetchPending = useCallback(
     async ({ autoSelectFirst = false, showSpinner = false } = {}) => {
@@ -47,7 +61,6 @@ export default function App() {
 
         setActiveDraft((current) => {
           if (current) {
-            // Keep active draft synced with latest server version if it still exists
             const updated = pendingList.find(
               (d) => d.thread_id === current.thread_id
             );
@@ -68,7 +81,6 @@ export default function App() {
     [showToast]
   );
 
-  // Initial load on mount
   useEffect(() => {
     fetchPending({ autoSelectFirst: true });
   }, [fetchPending]);
@@ -123,7 +135,7 @@ export default function App() {
     try {
       const res = await axios.post(
         `${API_BASE}/api/workflows/${activeDraft.thread_id}/approve`,
-        { manual_text: manualText }
+        { manual_text: manualText, include_image: includeImage }
       );
       showToast(
         "success",
@@ -141,9 +153,22 @@ export default function App() {
     }
   };
 
+  const handleLinkedInConnect = async () => {
+    if (isLinkedInConnecting) return;
+    setIsLinkedInConnecting(true);
+    setLinkedInStatus("connecting");
+    try {
+      window.location.href = `${API_BASE}/auth/linkedin/login`;
+    } catch (err) {
+      setLinkedInStatus("disconnected");
+      showToast("error", "Failed to initiate LinkedIn connection.");
+    } finally {
+      setIsLinkedInConnecting(false);
+    }
+  };
+
   return (
     <div className="flex h-screen bg-slate-950 overflow-hidden relative text-slate-100">
-      {/* Toast Notification Banner */}
       {toast && (
         <div
           role="status"
@@ -170,12 +195,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Visual Meme Coordinate Modal */}
       {showMemeEditor && (
         <MemeTemplateEditor onClose={() => setShowMemeEditor(false)} />
       )}
 
-      {/* Left Sidebar Queue */}
       <SidebarQueue
         drafts={drafts}
         selectedCategory={selectedCategory}
@@ -187,7 +210,6 @@ export default function App() {
         redisLatency={redisLatency}
       />
 
-      {/* Center Column: Utility Bar + LinkedIn Preview */}
       <div className="flex-1 flex flex-col min-w-0 h-screen">
         <header className="h-12 px-6 border-b border-slate-800/80 bg-slate-900/50 flex items-center justify-between shrink-0">
           <span className="text-xs text-slate-400">
@@ -197,6 +219,36 @@ export default function App() {
           </span>
 
           <div className="flex items-center gap-2">
+            {isLinkedInConnected ? (
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <CheckCircle2
+                  size={13}
+                  className="text-emerald-400 shrink-0"
+                />{" "}
+                Connected
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleLinkedInConnect}
+                disabled={isLinkedInConnecting}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:bg-slate-700 border border-slate-700/80 transition cursor-pointer disabled:opacity-50"
+                title={`LinkedIn: ${linkedInStatus}`}
+              >
+                <RefreshCw
+                  size={13}
+                  className={isLinkedInConnecting ? "animate-spin" : ""}
+                />{" "}
+                Connect
+              </button>
+            )}
+
+            {linkedInStatus && (
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <span>{linkedInStatus}</span>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => fetchPending({ showSpinner: true })}
@@ -229,11 +281,12 @@ export default function App() {
         />
       </div>
 
-      {/* Right HITL Revision Panel */}
       <FeedbackChat
         draft={activeDraft}
         onSendFeedback={handleSendFeedback}
         onApprove={handleApprove}
+        includeImage={includeImage}
+        setIncludeImage={setIncludeImage}
         isBusy={isActionBusy || isGenerating}
       />
     </div>
