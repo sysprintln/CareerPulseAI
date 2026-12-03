@@ -131,7 +131,7 @@ Do not run the local worker/beat at the same time as the Compose worker/beat unl
 
 ## Configuration
 
-Use `.env.example` as the configuration template. The application reads settings from environment variables; backend Pydantic settings also checks `backend/.env` for direct local runs.
+Use `.env.example` as the configuration template. The application reads settings from environment variables; backend Pydantic settings also checks `backend/.env` for direct local runs. Set `LOG_LEVEL` to `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` to control backend log verbosity; the default is `INFO`. API request logs include a request ID, HTTP method, path, status code, and duration, but omit query strings and credentials. The response includes the `X-Request-ID` value for correlating client reports with backend logs.
 
 | Variable | Purpose |
 | --- | --- |
@@ -143,6 +143,7 @@ Use `.env.example` as the configuration template. The application reads settings
 | `GROQ_API_KEY`, `GOOGLE_API_KEY` | LLM provider credentials |
 | `GROQ_MODEL`, `GEMINI_MODEL` | Provider model names |
 | `GROQ_RPM_LIMIT`, `GEMINI_RPM_LIMIT` | Redis-backed provider request-rate limits |
+| `LOG_LEVEL` | Backend log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`; defaults to `INFO`) |
 | `EMBEDDING_MODEL`, `EMBEDDING_DIM` | Embedding model and vector dimension |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | LinkedIn OAuth application credentials |
 | `LINKEDIN_REDIRECT_URI` | Must match the callback registered in the LinkedIn developer app |
@@ -154,7 +155,7 @@ Never add real credentials to the README, source control, screenshots, or logs. 
 
 ## API overview
 
-Interactive, authoritative API schemas are served by FastAPI at `/docs` and `/openapi.json`.
+Interactive, authoritative API schemas are served by FastAPI at `/docs` and `/openapi.json`. Authenticated API routes require a valid Google sign-in session; `/health` and the Google OAuth login, callback, and session routes are public. API responses include an `X-Request-ID` header, and backend logs record request method, path, status, and duration for troubleshooting.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |

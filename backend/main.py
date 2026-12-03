@@ -87,6 +87,40 @@ GOOGLE_SESSION_TTL_SECONDS = 8 * 60 * 60
 
 
 @app.middleware("http")
+async def log_api_requests(request: Request, call_next):
+    """Log API request outcomes without recording query strings or credentials."""
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    request.state.request_id = request_id
+    started_at = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        logger.exception(
+            "API request failed | request_id=%s method=%s path=%s duration_ms=%s",
+            request_id,
+            request.method,
+            request.url.path,
+            elapsed_ms,
+        )
+        raise
+
+    elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
+    log_method = logger.warning if response.status_code >= 500 else logger.info
+    log_method(
+        "API request completed | request_id=%s method=%s path=%s status_code=%s duration_ms=%s",
+        request_id,
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+    )
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.middleware("http")
 async def require_google_session(request: Request, call_next):
     """Require a server-side Google session for all routes except login and liveness."""
     public_paths = {
