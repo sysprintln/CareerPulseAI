@@ -46,7 +46,8 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
   const charCount = manualText.length;
   const isOverLimit = charCount > LINKEDIN_MAX_CHARS;
 
-  const imageUrl = draft.meme_web_url
+  const shouldShowImage = draft.meme_web_url;
+  const imageUrl = shouldShowImage
     ? `${draft.meme_web_url.startsWith("http") ? "" : API_BASE}${draft.meme_web_url}?t=${draft.revision_count ?? 0}`
     : null;
 

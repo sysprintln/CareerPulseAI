@@ -31,8 +31,16 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [isLinkedInConnected, setIsLinkedInConnected] = useState(false);
   const [linkedInStatus, setLinkedInStatus] = useState("disconnected");
-  const [includeImage, setIncludeImage] = useState(true);
   const [isLinkedInConnecting, setIsLinkedInConnecting] = useState(false);
+
+  const [deleteModal, setDeleteModal] = useState({
+    show: false,
+    threadId: null,
+    processing: false,
+    success: false,
+    error: false,
+    message: "",
+  });
 
   const showToast = useCallback((type, message) => {
     setToast({ type, message });
@@ -59,7 +67,8 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    axios.get(`${API_BASE}/auth/google/session`)
+    axios
+      .get(`${API_BASE}/auth/google/session`)
       .then(({ data }) => {
         if (!active) return;
         setIsAuthenticated(Boolean(data.authenticated));
@@ -71,7 +80,9 @@ export default function App() {
       .finally(() => {
         if (active) setIsAuthLoading(false);
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -124,6 +135,11 @@ export default function App() {
     if (isAuthenticated) fetchPending({ autoSelectFirst: true });
   }, [fetchPending, isAuthenticated]);
 
+  const handleSelectDraft = (draft) => {
+    setActiveDraft(draft);
+    setManualText("");
+  };
+
   const handleTriggerNew = async (category) => {
     if (isGenerating || isActionBusy) return;
     setIsGenerating(true);
@@ -134,6 +150,7 @@ export default function App() {
       await fetchPending();
       if (res.data.draft) {
         setActiveDraft(res.data.draft);
+        setManualText("");
       }
       showToast("success", "New draft generated and queued for review.");
     } catch (err) {
@@ -174,13 +191,14 @@ export default function App() {
     try {
       const res = await axios.post(
         `${API_BASE}/api/workflows/${activeDraft.thread_id}/approve`,
-        { manual_text: manualText, include_image: includeImage }
+        { manual_text: manualText, include_image: true }
       );
       showToast(
         "success",
         `Published to LinkedIn! URN: ${res.data.linkedin_urn}`
       );
       setActiveDraft(null);
+      setManualText("");
       await fetchPending({ autoSelectFirst: true });
     } catch (err) {
       showToast(
@@ -192,6 +210,72 @@ export default function App() {
     }
   };
 
+  const showDeleteConfirm = (threadId) => {
+    setDeleteModal({
+      show: true,
+      threadId,
+      processing: false,
+      success: false,
+      error: false,
+      message: "",
+    });
+  };
+
+  const closeDeleteModal = () => {
+    setDeleteModal({
+      show: false,
+      threadId: null,
+      processing: false,
+      success: false,
+      error: false,
+      message: "",
+    });
+  };
+
+  const handleDeleteDraft = async () => {
+    const { threadId } = deleteModal;
+    if (!threadId) return;
+
+    setDeleteModal((prev) => ({
+      ...prev,
+      show: true,
+      processing: true,
+      success: false,
+      error: false,
+      message: "",
+    }));
+
+    try {
+      const res = await axios.delete(`${API_BASE}/api/workflows/${threadId}`);
+
+      if (activeDraft?.thread_id === threadId) {
+        setActiveDraft(null);
+        setManualText("");
+      }
+
+      setDeleteModal({
+        show: true,
+        threadId,
+        processing: false,
+        success: true,
+        error: false,
+        message: res.data?.message || "Draft removed successfully.",
+      });
+
+      await fetchPending({ autoSelectFirst: true });
+    } catch (error) {
+      setDeleteModal({
+        show: true,
+        threadId,
+        processing: false,
+        success: false,
+        error: true,
+        message: error.response?.data?.detail || "Failed to delete draft.",
+      });
+      console.error("Delete error:", error);
+    }
+  };
+
   const handleGoogleLogout = async () => {
     try {
       await axios.post(`${API_BASE}/auth/google/logout`);
@@ -200,6 +284,7 @@ export default function App() {
       setAuthenticatedEmail("");
       setDrafts([]);
       setActiveDraft(null);
+      setManualText("");
     }
   };
 
@@ -212,13 +297,16 @@ export default function App() {
     } catch (err) {
       setLinkedInStatus("disconnected");
       showToast("error", "Failed to initiate LinkedIn connection.");
-    } finally {
       setIsLinkedInConnecting(false);
     }
   };
 
   if (isAuthLoading) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">Checking sign-in…</div>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
+        Checking sign-in…
+      </div>
+    );
   }
 
   if (!isAuthenticated) {
@@ -226,14 +314,21 @@ export default function App() {
       <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
         <section className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center shadow-xl">
           <h1 className="text-xl font-semibold">AI Pulse Agent</h1>
-          <p className="mt-2 text-sm text-slate-400">Sign in with an authorized Google account to continue.</p>
-          <a href={`${API_BASE}/auth/google/login`} className="mt-6 inline-flex w-full items-center justify-center rounded-lg bg-white px-4 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-200">
+          <p className="mt-2 text-sm text-slate-400">
+            Sign in with an authorized Google account to continue.
+          </p>
+          <a
+            href={`${API_BASE}/auth/google/login`}
+            className="mt-6 inline-flex w-full items-center justify-center rounded-lg bg-white px-4 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-200"
+          >
             Continue with Google
           </a>
         </section>
       </main>
     );
   }
+
+  const isDeleteFinished = deleteModal.success || deleteModal.error;
 
   return (
     <div className="flex h-screen bg-slate-950 overflow-hidden relative text-slate-100">
@@ -267,15 +362,88 @@ export default function App() {
         <MemeTemplateEditor onClose={() => setShowMemeEditor(false)} />
       )}
 
+      {deleteModal.show && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="bg-slate-900 rounded-lg p-6 w-full max-w-md mx-4 border border-slate-800 shadow-xl">
+            <h3 className="text-xl font-bold text-white mb-3">
+              {deleteModal.processing
+                ? "Deleting..."
+                : deleteModal.success
+                ? "Success!"
+                : deleteModal.error
+                ? "Error"
+                : "Confirm Delete"}
+            </h3>
+
+            {deleteModal.processing && (
+              <p className="text-sm text-slate-400 mb-4">
+                Please wait while the system removes the draft from the queue and
+                database.
+              </p>
+            )}
+
+            {!deleteModal.processing && !isDeleteFinished && (
+              <p className="text-sm text-slate-400 mb-4">
+                Are you sure you want to remove this draft from the queue?
+              </p>
+            )}
+
+            {deleteModal.error && (
+              <p className="text-sm text-red-400 mb-4">{deleteModal.message}</p>
+            )}
+
+            {deleteModal.success && (
+              <p className="text-sm text-emerald-400 mb-4">
+                {deleteModal.message}
+              </p>
+            )}
+
+            <div className="flex gap-3 pt-2">
+              {isDeleteFinished ? (
+                <button
+                  type="button"
+                  onClick={closeDeleteModal}
+                  className="flex-1 py-2 px-4 text-sm font-medium text-white bg-slate-700 rounded-lg hover:bg-slate-600 transition cursor-pointer"
+                >
+                  Close
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={closeDeleteModal}
+                    disabled={deleteModal.processing}
+                    className="flex-1 py-2 px-4 text-sm font-medium text-slate-300 bg-slate-800 rounded-lg hover:bg-slate-700 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteDraft}
+                    disabled={deleteModal.processing}
+                    className="flex-1 py-2 px-4 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {deleteModal.processing ? "Deleting..." : "Delete"}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <SidebarQueue
         drafts={drafts}
         selectedCategory={selectedCategory}
         setSelectedCategory={setSelectedCategory}
         activeDraft={activeDraft}
-        setActiveDraft={setActiveDraft}
+        setActiveDraft={handleSelectDraft}
         onTriggerNew={handleTriggerNew}
         isGenerating={isGenerating}
         redisLatency={redisLatency}
+        onFeedback={handleSendFeedback}
+        onDeleteDraft={showDeleteConfirm}
+        fetchPending={fetchPending}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-screen">
@@ -288,7 +456,13 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             <span className="text-xs text-slate-500">{authenticatedEmail}</span>
-            <button type="button" onClick={handleGoogleLogout} className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800">Sign out</button>
+            <button
+              type="button"
+              onClick={handleGoogleLogout}
+              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Sign out
+            </button>
             {isLinkedInConnected ? (
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <CheckCircle2
@@ -355,8 +529,6 @@ export default function App() {
         draft={activeDraft}
         onSendFeedback={handleSendFeedback}
         onApprove={handleApprove}
-        includeImage={includeImage}
-        setIncludeImage={setIncludeImage}
         isBusy={isActionBusy || isGenerating}
       />
     </div>

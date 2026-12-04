@@ -1,4 +1,5 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
+import axios from "axios";
 import {
   Newspaper,
   Briefcase,
@@ -28,17 +29,122 @@ export default function SidebarQueue({
   activeDraft,
   setActiveDraft,
   onTriggerNew,
+  onFeedback,
+  fetchPending,
   isGenerating = false,
   redisLatency = 1.2,
 }) {
+  // Category Muting State
+  const [mutedCategories, setMutedCategories] = useState(() => new Set());
+
+  // Delete Modal State
+  const [deleteModal, setDeleteModal] = useState({
+    show: false,
+    threadId: null,
+    processing: false,
+    success: false,
+    error: false,
+    message: "",
+  });
+
+  const isCategoryMuted = (category) => mutedCategories.has(category);
+
+  const toggleCategoryMute = (category) => {
+    setMutedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(category)) next.delete(category);
+      else next.add(category);
+      return next;
+    });
+  };
+
   const filteredDrafts = useMemo(() => {
-    if (selectedCategory === "all") return drafts;
-    return drafts.filter((d) => d.category === selectedCategory);
-  }, [drafts, selectedCategory]);
+    if (selectedCategory === "all") {
+      return drafts.filter((d) => !mutedCategories.has(d.category));
+    }
+    return drafts.filter(
+      (d) => d.category === selectedCategory && !mutedCategories.has(d.category)
+    );
+  }, [drafts, selectedCategory, mutedCategories]);
 
   const targetCategory =
     selectedCategory === "all" ? "ai_news" : selectedCategory;
   const targetCategoryLabel = CATEGORY_LABELS[targetCategory] || "AI News";
+
+  const showDeleteConfirm = (threadId) => {
+    setDeleteModal({
+      show: true,
+      threadId,
+      processing: false,
+      success: false,
+      error: false,
+      message: "",
+    });
+  };
+
+  const closeDeleteModal = () => {
+    setDeleteModal({
+      show: false,
+      threadId: null,
+      processing: false,
+      success: false,
+      error: false,
+      message: "",
+    });
+  };
+
+  const handleDeleteAction = async () => {
+    const { threadId } = deleteModal;
+    if (!threadId) return;
+
+    setDeleteModal((prev) => ({
+      ...prev,
+      show: true,
+      processing: true,
+      success: false,
+      error: false,
+      message: "",
+    }));
+
+    try {
+      const res = await axios.delete(`${(import.meta.env?.VITE_API_BASE || "http://localhost:8000")}/api/workflows/${threadId}`);
+
+      if (activeDraft?.thread_id === threadId && typeof setActiveDraft === "function") {
+        setActiveDraft(null);
+      }
+
+      if (typeof onFeedback === "function") {
+        onFeedback(`remove draft ${threadId}`);
+      }
+
+      setDeleteModal({
+        show: true,
+        threadId,
+        processing: false,
+        success: true,
+        error: false,
+        message: res.data?.message || "Draft removed successfully.",
+      });
+
+      if (typeof fetchPending === "function") {
+        setTimeout(() => {
+          fetchPending({ autoSelectFirst: true });
+        }, 500);
+      }
+    } catch (error) {
+      setDeleteModal({
+        show: true,
+        threadId,
+        processing: false,
+        success: false,
+        error: true,
+        message: error.response?.data?.detail || "Failed to delete draft.",
+      });
+      console.error("Delete error:", error);
+    }
+  };
+
+  const isFinishedState = deleteModal.success || deleteModal.error;
 
   return (
     <aside className="w-80 bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800 h-screen select-none">
@@ -80,7 +186,7 @@ export default function SidebarQueue({
                 <span className="truncate">{label}</span>
               </span>
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                   isActive
                     ? "bg-blue-500 text-white"
                     : "bg-slate-700/80 text-slate-400"
@@ -133,14 +239,20 @@ export default function SidebarQueue({
         ) : (
           filteredDrafts.map((item) => {
             const isSelected = activeDraft?.thread_id === item.thread_id;
-            const badgeLabel =
-              CATEGORY_LABELS[item.category] || item.category;
+            const badgeLabel = CATEGORY_LABELS[item.category] || item.category;
 
             return (
-              <button
+              <div
                 key={item.thread_id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => setActiveDraft(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveDraft(item);
+                  }
+                }}
                 className={`w-full text-left p-3 rounded-xl border cursor-pointer transition ${
                   isSelected
                     ? "bg-slate-800 border-blue-500 ring-1 ring-blue-500/30"
@@ -158,11 +270,135 @@ export default function SidebarQueue({
                 <p className="text-xs text-slate-200 line-clamp-2 font-medium leading-relaxed">
                   {item.draft_text || "Untitled draft..."}
                 </p>
-              </button>
+
+                {/* Category Mute/Unmute Feature */}
+                <div
+                  className="mt-2 text-xs text-slate-500"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleCategoryMute(item.category)}
+                    className={`cursor-pointer transition ${
+                      isCategoryMuted(item.category)
+                        ? "text-emerald-400"
+                        : "text-slate-400"
+                    }`}
+                    title={
+                      isCategoryMuted(item.category)
+                        ? "Unmute this category"
+                        : "Mute this category"
+                    }
+                  >
+                    {isCategoryMuted(item.category) ? "🙈" : "📢"}
+                  </button>{" "}
+                  {CATEGORY_LABELS[item.category]}
+                </div>
+
+                {/* Delete Post Button with Custom Popups */}
+                <div
+                  className="mt-2"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => showDeleteConfirm(item.thread_id)}
+                    className="w-full py-2 px-3 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 focus:ring-offset-slate-900"
+                  >
+                    <svg
+                      className="inline-block mr-1.5 align-middle w-3.5 h-3.5"
+                      viewBox="0 0 24 24"
+                      strokeWidth="1.5"
+                      stroke="currentColor"
+                      fill="none"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M3 6h18" />
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                      <line x1="10" y1="11" x2="10" y2="17" />
+                      <line x1="14" y1="11" x2="14" y2="17" />
+                    </svg>
+                    Delete from Queue
+                  </button>
+                </div>
+              </div>
             );
           })
         )}
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {deleteModal.show && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="bg-slate-900 rounded-lg p-6 w-full max-w-md mx-4 border border-slate-800 shadow-xl">
+            <h3 className="text-xl font-bold text-white mb-3">
+              {deleteModal.processing
+                ? "Deleting..."
+                : deleteModal.success
+                ? "Success!"
+                : deleteModal.error
+                ? "Error"
+                : "Confirm Delete"}
+            </h3>
+
+            {deleteModal.processing && (
+              <p className="text-sm text-slate-400 mb-4">
+                Please wait while the system removes the draft from the queue and
+                database.
+              </p>
+            )}
+
+            {!deleteModal.processing && !isFinishedState && (
+              <p className="text-sm text-slate-400 mb-4">
+                Are you sure you want to remove this draft from the queue?
+              </p>
+            )}
+
+            {deleteModal.error && (
+              <p className="text-sm text-red-400 mb-4">{deleteModal.message}</p>
+            )}
+
+            {deleteModal.success && (
+              <p className="text-sm text-emerald-400 mb-4">
+                {deleteModal.message}
+              </p>
+            )}
+
+            <div className="flex gap-3 pt-2">
+              {isFinishedState ? (
+                <button
+                  type="button"
+                  onClick={closeDeleteModal}
+                  className="flex-1 py-2 px-4 text-sm font-medium text-white bg-slate-700 rounded-lg hover:bg-slate-600 transition cursor-pointer"
+                >
+                  Close
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={closeDeleteModal}
+                    disabled={deleteModal.processing}
+                    className="flex-1 py-2 px-4 text-sm font-medium text-slate-300 bg-slate-800 rounded-lg hover:bg-slate-700 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteAction}
+                    disabled={deleteModal.processing}
+                    className="flex-1 py-2 px-4 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {deleteModal.processing ? "Deleting..." : "Delete"}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

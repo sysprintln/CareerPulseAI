@@ -31,6 +31,7 @@ from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import get_linkedin_credentials, save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news
 from mcp_servers.scams_mcp import fetch_ai_scams
+
 logger = logging.getLogger(__name__)
 
 # Ensure static asset directories exist before mounting StaticFiles
@@ -67,12 +68,14 @@ app = FastAPI(
 # Allow local React dev server origins to call the API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list({
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        settings.FRONTEND_URL.rstrip("/"),
-    }),
+    allow_origins=list(
+        {
+            "http://localhost:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            settings.FRONTEND_URL.rstrip("/"),
+        }
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -192,18 +195,25 @@ async def google_login():
     if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
         raise HTTPException(status_code=503, detail="Google OAuth is not configured")
     state = secrets.token_urlsafe(32)
-    params = urlencode({
-        "client_id": settings.GOOGLE_CLIENT_ID,
-        "redirect_uri": settings.GOOGLE_REDIRECT_URI,
-        "response_type": "code",
-        "scope": "openid email profile",
-        "state": state,
-        "prompt": "select_account",
-    })
+    params = urlencode(
+        {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "prompt": "select_account",
+        }
+    )
     response = RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
     response.set_cookie(
-        GOOGLE_STATE_COOKIE, state, httponly=True, secure=settings.AUTH_COOKIE_SECURE,
-        samesite="lax", max_age=600, path="/auth/google",
+        GOOGLE_STATE_COOKIE,
+        state,
+        httponly=True,
+        secure=settings.AUTH_COOKIE_SECURE,
+        samesite="lax",
+        max_age=600,
+        path="/auth/google",
     )
     return response
 
@@ -242,7 +252,8 @@ async def google_callback(request: Request, code: str, state: str):
             raise HTTPException(status_code=403, detail="This Google account is not authorized")
         session_id = secrets.token_urlsafe(48)
         await redis_cache.set_fast_cache(
-            f"auth:google:session:{session_id}", email,
+            f"auth:google:session:{session_id}",
+            email,
             ttl_seconds=GOOGLE_SESSION_TTL_SECONDS,
         )
         response = RedirectResponse(
@@ -250,9 +261,13 @@ async def google_callback(request: Request, code: str, state: str):
             status_code=status.HTTP_303_SEE_OTHER,
         )
         response.set_cookie(
-            GOOGLE_SESSION_COOKIE, session_id, httponly=True,
-            secure=settings.AUTH_COOKIE_SECURE, samesite="lax",
-            max_age=GOOGLE_SESSION_TTL_SECONDS, path="/",
+            GOOGLE_SESSION_COOKIE,
+            session_id,
+            httponly=True,
+            secure=settings.AUTH_COOKIE_SECURE,
+            samesite="lax",
+            max_age=GOOGLE_SESSION_TTL_SECONDS,
+            path="/",
         )
         response.delete_cookie(GOOGLE_STATE_COOKIE, path="/auth/google")
         return response
@@ -286,6 +301,7 @@ async def google_logout(request: Request):
     return response
 
 
+# ------------------------------------------------------------------
 # System Status Endpoints
 # ------------------------------------------------------------------
 @app.get("/health", tags=["System Status"])
@@ -505,7 +521,10 @@ async def list_pending_drafts():
     """Fetches all paused drafts directly from Redis in <10ms."""
     t0 = time.perf_counter()
     drafts = await redis_cache.get_all_pending_threads()
-    drafts.sort(key=lambda draft: draft.get("published_at") or draft.get("created_at") or "", reverse=True)
+    drafts.sort(
+        key=lambda draft: draft.get("published_at") or draft.get("created_at") or "",
+        reverse=True,
+    )
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     return {
@@ -557,31 +576,8 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     graph = await get_compiled_graph()
     config = {"configurable": {"thread_id": thread_id}}
 
-    # If include_image is False, clear the meme local path before publishing
-    if not req.include_image:
-        # Update the pending post in Redis to clear the image
-        await redis_cache.cache_pending_thread(
-            existing.get("thread_id", thread_id),
-            {
-                **existing,
-                "meme_local_path": None,
-                "meme_web_url": None,
-            },
-        )
-        # Also update the database record
-        from db.models import SessionLocal, Post
-        from agents.state import PostStatus
-        with SessionLocal() as db:
-            post_record = db.query(Post).filter_by(thread_id=thread_id).first()
-            if post_record:
-                post_record.meme_local_path = None
-                post_record.meme_web_url = None
-                db.commit()
-
     # Resume the workflow with approve action
     resume_payload = {"action": "approve", "manual_text": req.manual_text}
-    if not req.include_image:
-        resume_payload["remove_image"] = True
 
     try:
         final_state = await graph.ainvoke(
@@ -597,6 +593,40 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
         "linkedin_urn": final_state.get("linkedin_urn"),
         "status": final_state.get("status"),
     }
+
+
+def _delete_draft_row_sync(db: Session, thread_id: str) -> None:
+    db.execute(
+        text("DELETE FROM posts WHERE thread_id = :tid"),
+        {"tid": thread_id},
+    )
+    db.commit()
+
+
+@app.delete("/api/workflows/{thread_id}", tags=["LangGraph HITL Workflows"])
+async def delete_pending_draft(
+    thread_id: str,
+    db: Session = Depends(get_db),
+):
+    """Deletes a pending draft from Redis and removes any matching post row from PostgreSQL."""
+    existing = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No pending draft found for thread_id '{thread_id}'.",
+        )
+
+    try:
+        await redis_cache.evict_pending_thread(thread_id)
+        await asyncio.to_thread(_delete_draft_row_sync, db, thread_id)
+    except Exception as exc:
+        logger.exception("Failed to delete draft | thread_id=%s", thread_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to delete draft",
+        ) from exc
+
+    return {"message": f"Draft {thread_id} deleted successfully"}
 
 
 # ------------------------------------------------------------------

@@ -5,8 +5,6 @@ import {
   SendHorizontal,
   Loader2,
   CornerDownLeft,
-  Image,
-  ImageOff,
 } from "lucide-react";
 
 const QUICK_CHIPS = [
@@ -20,8 +18,6 @@ export default function FeedbackChat({
   draft,
   onSendFeedback,
   onApprove,
-  includeImage = true,
-  setIncludeImage,
   isBusy = false,
 }) {
   const [feedback, setFeedback] = useState("");
@@ -158,19 +154,6 @@ export default function FeedbackChat({
 
       {/* Final Approve & Publish to LinkedIn Button */}
       <div className="pt-4 mt-4 border-t border-slate-800 space-y-3">
-        <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-200 cursor-pointer">
-          <span className="flex items-center gap-2">
-            {includeImage ? <Image size={15} /> : <ImageOff size={15} />}
-            Include image in LinkedIn post
-          </span>
-          <input
-            type="checkbox"
-            checked={includeImage}
-            onChange={(event) => setIncludeImage?.(event.target.checked)}
-            disabled={isBusy}
-            className="h-4 w-4 accent-emerald-500 cursor-pointer disabled:opacity-50"
-          />
-        </label>
         <button
           type="button"
           disabled={isBusy}
