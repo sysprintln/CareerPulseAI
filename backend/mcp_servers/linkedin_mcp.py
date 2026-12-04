@@ -15,6 +15,9 @@ LINKEDIN_UGC_POSTS_URL = "https://api.linkedin.com/v2/ugcPosts"
 LINKEDIN_REST_POSTS_URL = "https://api.linkedin.com/rest/posts"
 LINKEDIN_REST_VERSION = "202601"
 FEEDSHARE_IMAGE_RECIPE = "urn:li:digitalmediaRecipe:feedshare-image"
+LINKEDIN_VIDEO_UPLOAD_URL = "https://api.linkedin.com/rest/videos?action=initializeUpload"
+LINKEDIN_VIDEO_FINALIZE_URL = "https://api.linkedin.com/rest/videos?action=finalizeUpload"
+VIDEO_CHUNK_BYTES = 4 * 1024 * 1024
 
 linkedin_mcp = FastMCP("LinkedIn_Publisher_MCP_Server")
 
@@ -121,10 +124,70 @@ async def _upload_binary_image(
     return str(asset_urn)
 
 
+async def _upload_video(client: httpx.AsyncClient, access_token: str, author_urn: str, video_path: str) -> str:
+    """Upload a video using LinkedIn's initialize, chunk upload, and finalize flow."""
+    file_size = os.path.getsize(video_path)
+    if file_size <= 0 or file_size > 500 * 1024 * 1024:
+        raise ValueError("Video must be non-empty and no larger than 500 MB.")
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "LinkedIn-Version": LINKEDIN_REST_VERSION,
+        "X-Restli-Protocol-Version": "2.0.0",
+        "Content-Type": "application/json",
+    }
+    response = await client.post(
+        LINKEDIN_VIDEO_UPLOAD_URL,
+        headers=headers,
+        json={"initializeUploadRequest": {
+            "owner": author_urn,
+            "fileSizeBytes": file_size,
+            "uploadCaptions": False,
+            "uploadThumbnail": False,
+        }},
+    )
+    response.raise_for_status()
+    value = (response.json() or {}).get("value") or {}
+    video_urn = value.get("video")
+    instructions = value.get("uploadInstructions") or []
+    upload_token = value.get("uploadToken", "")
+    if not video_urn or not instructions:
+        raise ValueError("LinkedIn video upload response is missing its URN or upload instructions.")
+
+    part_ids: list[str] = []
+    with open(video_path, "rb") as source:
+        for instruction in instructions:
+            first = int(instruction["firstByte"])
+            last = int(instruction["lastByte"])
+            source.seek(first)
+            chunk = source.read(last - first + 1)
+            uploaded = await client.put(
+                instruction["uploadUrl"],
+                headers={"Content-Type": "application/octet-stream"},
+                content=chunk,
+            )
+            uploaded.raise_for_status()
+            etag = (uploaded.headers.get("etag") or "").strip().strip('"')
+            if not etag:
+                raise ValueError("LinkedIn video upload response is missing an ETag.")
+            part_ids.append(etag)
+
+    finalized = await client.post(
+        LINKEDIN_VIDEO_FINALIZE_URL,
+        headers=headers,
+        json={"finalizeUploadRequest": {
+            "video": video_urn,
+            "uploadToken": upload_token,
+            "uploadedPartIds": part_ids,
+        }},
+    )
+    finalized.raise_for_status()
+    return str(video_urn)
+
 @linkedin_mcp.tool()
 async def publish_linkedin_post(
     post_text: str,
     local_image_path: str | None = None,
+    media_type: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Publish a text or image post to LinkedIn, or simulate when credentials are missing."""
@@ -144,7 +207,8 @@ async def publish_linkedin_post(
             "note": "Simulator active. Post outputted to terminal successfully.",
         }
 
-    has_image = bool(local_image_path and os.path.isfile(local_image_path))
+    has_video = bool(local_image_path and os.path.isfile(local_image_path) and media_type == "video")
+    has_image = bool(local_image_path and os.path.isfile(local_image_path) and not has_video)
     media_category = "NONE"
     media_list: list[dict[str, Any]] = []
 
@@ -162,6 +226,39 @@ async def publish_linkedin_post(
                 }
             )
 
+        if has_video and local_image_path:
+            video_urn = await _upload_video(client, access_token, author_urn, local_image_path)
+            video_payload = {
+                "author": author_urn,
+                "commentary": clean_text,
+                "visibility": "PUBLIC",
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
+                "content": {"media": {"title": "Uploaded video", "id": video_urn}},
+                "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
+            }
+            response = await client.post(
+                LINKEDIN_REST_POSTS_URL,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "LinkedIn-Version": LINKEDIN_REST_VERSION,
+                    "X-Restli-Protocol-Version": "2.0.0",
+                    "Content-Type": "application/json",
+                },
+                json=video_payload,
+            )
+            response.raise_for_status()
+            urn = response.headers.get("x-restli-id")
+            if not urn:
+                try:
+                    urn = (response.json() or {}).get("id")
+                except Exception:
+                    urn = None
+            return {"status": "published", "linkedin_urn": urn, "attached_media": local_image_path}
         share_content: dict[str, Any] = {
             "shareCommentary": {"text": clean_text},
             "shareMediaCategory": media_category,

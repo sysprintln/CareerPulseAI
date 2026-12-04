@@ -22,6 +22,7 @@ export default function App() {
   const [activeDraft, setActiveDraft] = useState(null);
   const [manualText, setManualText] = useState("");
   const [includeImage, setIncludeImage] = useState(true);
+  const [uploadedMedia, setUploadedMedia] = useState(null);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [isActionBusy, setIsActionBusy] = useState(false);
@@ -140,6 +141,11 @@ export default function App() {
     setActiveDraft(draft);
     setManualText(draft?.draft_text || "");
     setIncludeImage(true);
+    setUploadedMedia(
+      draft?.upload_media_url
+        ? { media_url: draft.upload_media_url, media_type: draft.upload_media_type }
+        : null
+    );
   };
 
   const handleTriggerNew = async (category) => {
@@ -152,7 +158,8 @@ export default function App() {
       await fetchPending();
       if (res.data.draft) {
         setActiveDraft(res.data.draft);
-        setManualText("");
+        setManualText(res.data.draft?.draft_text || "");
+        setUploadedMedia(null);
       }
       showToast("success", "New draft generated and queued for review.");
     } catch (err) {
@@ -204,6 +211,7 @@ export default function App() {
       );
       setActiveDraft(null);
       setManualText("");
+      setUploadedMedia(null);
       await fetchPending({ autoSelectFirst: true });
     } catch (err) {
       showToast(
@@ -255,7 +263,8 @@ export default function App() {
 
       if (activeDraft?.thread_id === threadId) {
         setActiveDraft(null);
-        setManualText("");
+        setManualText(res.data.draft?.draft_text || "");
+        setUploadedMedia(null);
       }
 
       setDeleteModal({
@@ -527,6 +536,10 @@ export default function App() {
           draft={activeDraft}
           manualText={manualText}
           setManualText={setManualText}
+          uploadedMedia={uploadedMedia}
+          setUploadedMedia={setUploadedMedia}
+          includeImage={includeImage}
+          setIncludeImage={setIncludeImage}
         />
       </div>
 
@@ -536,7 +549,7 @@ export default function App() {
         onApprove={handleApprove}
         includeImage={includeImage}
         setIncludeImage={setIncludeImage}
-        hasImage={Boolean(activeDraft?.meme_web_url)}
+        hasImage={Boolean(activeDraft?.meme_web_url || uploadedMedia?.media_url)}
         isBusy={isActionBusy || isGenerating}
       />
     </div>

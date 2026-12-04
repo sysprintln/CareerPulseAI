@@ -26,7 +26,11 @@ class PostState(TypedDict):
     meme_top_text: str | None
     meme_bottom_text: str | None
     meme_local_path: str | None  # Local file path for LinkedIn API upload
-    meme_web_url: str | None  # Static URL for React preview (/static/memes/...)
+    meme_web_url: str | None
+    upload_media_path: str | None
+    upload_media_type: str | None  # image or video
+    upload_media_url: str | None
+    upload_media_url: str | None
 
     # Human-in-the-loop (HITL) & publishing state
     human_feedback: str | None  # Latest instruction from React chat UI

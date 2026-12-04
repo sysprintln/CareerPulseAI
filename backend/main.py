@@ -9,7 +9,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 # Ensure static asset directories exist before mounting StaticFiles
 os.makedirs("assets/memes/templates", exist_ok=True)
 os.makedirs("assets/memes/generated", exist_ok=True)
+os.makedirs("assets/memes/uploads", exist_ok=True)
 
 
 @asynccontextmanager
@@ -169,7 +170,9 @@ class FeedbackRequest(BaseModel):
 
 class ApproveRequest(BaseModel):
     manual_text: str | None = Field(default=None, description="Optional manual text override before publishing.")
-    include_image: bool = True  # If False, meme image will be omitted from the LinkedIn post
+    include_image: bool = True
+    media_path: str | None = None
+    media_type: Literal["image", "video"] | None = None
 
 
 class MemeTemplateCoordinateSave(BaseModel):
@@ -563,6 +566,75 @@ async def submit_human_feedback(thread_id: str, req: FeedbackRequest):
     }
 
 
+@app.post("/api/workflows/{thread_id}/media", tags=["LangGraph HITL Workflows"])
+async def upload_draft_media(thread_id: str, file: UploadFile = File(...)):
+    """Upload a replacement image or MP4 video for a pending draft."""
+    pending_key = f"thread:pending:{thread_id}"
+    pending = await redis_cache.get_fast_cache(pending_key)
+    if not pending:
+        raise HTTPException(status_code=404, detail="No pending draft found.")
+
+    extension = os.path.splitext(file.filename or "")[1].lower()
+    if extension in {".jpg", ".jpeg", ".png", ".gif"} and (file.content_type or "").startswith("image/"):
+        media_type = "image"
+    elif extension == ".mp4" and file.content_type in {"video/mp4", "application/mp4"}:
+        media_type = "video"
+    else:
+        raise HTTPException(status_code=415, detail="Upload a JPG, PNG, GIF, or MP4 file.")
+
+    media_dir = os.path.realpath(os.path.join("assets", "memes", "uploads"))
+    os.makedirs(media_dir, exist_ok=True)
+    filename = f"{thread_id}_{uuid.uuid4().hex}{extension}"
+    media_path = os.path.join(media_dir, filename)
+    total_bytes = 0
+    try:
+        with open(media_path, "wb") as destination:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > 200 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="Media upload exceeds 200 MB.")
+                destination.write(chunk)
+    except Exception:
+        if os.path.exists(media_path):
+            os.remove(media_path)
+        raise
+    finally:
+        await file.close()
+
+    old_path = pending.get("upload_media_path")
+    if old_path:
+        old_realpath = os.path.realpath(old_path)
+        if os.path.commonpath([media_dir, old_realpath]) == media_dir and os.path.isfile(old_realpath):
+            os.remove(old_realpath)
+
+    media_url = f"/static/memes/uploads/{filename}"
+    pending.update({
+        "upload_media_path": media_path,
+        "upload_media_type": media_type,
+        "upload_media_url": media_url,
+    })
+    await redis_cache.cache_pending_thread(thread_id, pending)
+    return {"media_path": media_path, "media_type": media_type, "media_url": media_url}
+
+@app.delete("/api/workflows/{thread_id}/media", tags=["LangGraph HITL Workflows"])
+async def clear_draft_media(thread_id: str):
+    """Remove the current replacement upload from a pending draft."""
+    pending_key = f"thread:pending:{thread_id}"
+    pending = await redis_cache.get_fast_cache(pending_key)
+    if not pending:
+        raise HTTPException(status_code=404, detail="No pending draft found.")
+    media_dir = os.path.realpath(os.path.join("assets", "memes", "uploads"))
+    media_path = pending.get("upload_media_path")
+    if media_path:
+        target_path = os.path.realpath(media_path)
+        if os.path.commonpath([media_dir, target_path]) == media_dir and os.path.isfile(target_path):
+            os.remove(target_path)
+    pending.pop("upload_media_path", None)
+    pending.pop("upload_media_type", None)
+    pending.pop("upload_media_url", None)
+    await redis_cache.cache_pending_thread(thread_id, pending)
+    return {"message": "Replacement media removed."}
+
 @app.post("/api/workflows/{thread_id}/approve", tags=["LangGraph HITL Workflows"])
 async def approve_and_publish(thread_id: str, req: ApproveRequest):
     """Resumes a paused LangGraph thread with 'approve' and publishes to LinkedIn."""
@@ -577,7 +649,7 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     config = {"configurable": {"thread_id": thread_id}}
 
     # Resume the workflow with approve action
-    resume_payload = {"action": "approve", "manual_text": req.manual_text, "include_image": req.include_image}
+    resume_payload = {"action": "approve", "manual_text": req.manual_text, "include_image": req.include_image, "media_path": existing.get("upload_media_path"), "media_type": existing.get("upload_media_type")}
 
     try:
         final_state = await graph.ainvoke(

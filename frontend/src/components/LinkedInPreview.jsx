@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import axios from "axios";
 import {
   Globe,
   ThumbsUp,
@@ -19,9 +20,11 @@ const API_BASE =
 const HOOK_FOLD_LIMIT = 210;
 const LINKEDIN_MAX_CHARS = 3000;
 
-export default function LinkedInPreview({ draft, manualText = "", setManualText }) {
+export default function LinkedInPreview({ draft, manualText = "", setManualText, uploadedMedia, setUploadedMedia, includeImage, setIncludeImage }) {
   const [isEditingManual, setIsEditingManual] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadError, setUploadError] = useState("");
 
   // Sync manualText only when switching to a different draft or revision
   useEffect(() => {
@@ -46,11 +49,44 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
   const charCount = manualText.length;
   const isOverLimit = charCount > LINKEDIN_MAX_CHARS;
 
-  const shouldShowImage = draft.meme_web_url;
-  const imageUrl = shouldShowImage
-    ? `${draft.meme_web_url.startsWith("http") ? "" : API_BASE}${draft.meme_web_url}?t=${draft.revision_count ?? 0}`
+  const mediaUrl = uploadedMedia?.removed ? draft.meme_web_url : (uploadedMedia?.media_url || draft.upload_media_url || draft.meme_web_url);
+  const mediaType = uploadedMedia?.media_type || draft.upload_media_type || "image";
+  const previewUrl = mediaUrl
+    ? `${mediaUrl.startsWith("http") ? "" : API_BASE}${mediaUrl}?t=${draft.revision_count ?? 0}`
     : null;
 
+  const handleMediaUpload = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploadingMedia(true);
+    setUploadError("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const { data } = await axios.post(
+        `${API_BASE}/api/workflows/${draft.thread_id}/media`,
+        formData,
+        { withCredentials: true }
+      );
+      setUploadedMedia?.(data);
+      setIncludeImage?.(true);
+    } catch (error) {
+      setUploadError(error.response?.data?.detail || "Media upload failed.");
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleRemoveUploadedMedia = async () => {
+    try {
+      await axios.delete(`${API_BASE}/api/workflows/${draft.thread_id}/media`, { withCredentials: true });
+      setUploadedMedia?.({ removed: true });
+      setIncludeImage?.(true);
+    } catch (error) {
+      setUploadError(error.response?.data?.detail || "Could not remove uploaded media.");
+    }
+  };
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(manualText);
@@ -120,6 +156,25 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
           </div>
         </div>
 
+        <div className="w-full mb-3 rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-slate-200">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="cursor-pointer rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500">
+              {uploadingMedia ? "Uploading..." : "Upload image or MP4 video"}
+              <input type="file" accept="image/jpeg,image/png,image/gif,video/mp4,.jpg,.jpeg,.png,.gif,.mp4" onChange={handleMediaUpload} disabled={uploadingMedia} className="hidden" />
+            </label>
+            {uploadedMedia?.media_url && (
+              <button type="button" onClick={handleRemoveUploadedMedia} className="rounded-md bg-slate-800 px-3 py-2 text-xs hover:bg-slate-700">Use generated image instead</button>
+            )}
+            {mediaUrl && (
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={includeImage} onChange={(event) => setIncludeImage?.(event.target.checked)} className="h-4 w-4 accent-emerald-500" />
+                Publish selected media
+              </label>
+            )}
+          </div>
+          <p className="mt-2 text-[11px] text-slate-400">Images: JPG, PNG, GIF. Video: MP4, up to 200 MB.</p>
+          {uploadError && <p role="alert" className="mt-2 text-xs text-red-400">{uploadError}</p>}
+        </div>
         {/* LinkedIn Post Card Mockup */}
         <article className="bg-white text-slate-900 rounded-xl shadow-xl border border-slate-200 overflow-hidden">
           {/* Author Header */}
@@ -189,14 +244,13 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
           </div>
 
           {/* Generated Meme Image Preview */}
-          {imageUrl && (
+          {previewUrl && (
             <div className="border-t border-b border-slate-100 bg-slate-50 flex justify-center">
-              <img
-                src={imageUrl}
-                alt="Generated Tech Meme"
-                loading="lazy"
-                className="max-h-[420px] w-full object-contain"
-              />
+              {mediaType === "video" ? (
+                <video src={previewUrl} controls className="max-h-[420px] w-full" />
+              ) : (
+                <img src={previewUrl} alt="Post media preview" loading="lazy" className="max-h-[420px] w-full object-contain" />
+              )}
             </div>
           )}
 
