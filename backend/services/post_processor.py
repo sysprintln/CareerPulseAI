@@ -50,7 +50,7 @@ def post_process_linkedin_text(text: str, max_emojis: int = MAX_EMOJIS) -> str:
         return ""
 
     # 1. Remove robotic buzzwords along with trailing comma/space artifacts
-    processed = BUZZWORD_PATTERN.sub("", text)
+    processed = BUZZWORD_PATTERN.sub("", text.replace("**", ""))
 
     # 2. Cap total emoji count
     processed = _limit_emojis(processed, max_count=max_emojis)

@@ -138,7 +138,7 @@ export default function App() {
 
   const handleSelectDraft = (draft) => {
     setActiveDraft(draft);
-    setManualText("");
+    setManualText(draft?.draft_text || "");
     setIncludeImage(true);
   };
 
@@ -193,7 +193,10 @@ export default function App() {
     try {
       const res = await axios.post(
         `${API_BASE}/api/workflows/${activeDraft.thread_id}/approve`,
-        { manual_text: manualText, include_image: includeImage }
+        {
+          manual_text: manualText.trim() ? manualText : (activeDraft.draft_text || ""),
+          include_image: includeImage,
+        }
       );
       showToast(
         "success",

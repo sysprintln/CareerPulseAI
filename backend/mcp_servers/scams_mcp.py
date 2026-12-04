@@ -8,6 +8,7 @@ from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_i
 
 CACHE_KEY = "cache:mcp:ai_scams"
 CACHE_TTL_SECONDS = 1800
+PUBLISHED_NAMESPACE = "published:ai_scam"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AI-Engine-Scraper/1.0"
 
 # Public Reddit Search RSS URL - bypasses Reddit Developer Portal
@@ -110,5 +111,6 @@ async def fetch_ai_scams(
         CACHE_KEY,
         raw_scams,
         ttl_seconds=CACHE_TTL_SECONDS,
+        seen_namespace=PUBLISHED_NAMESPACE,
     )
     return fresh_scams[:max_items]

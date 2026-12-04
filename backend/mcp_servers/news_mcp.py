@@ -9,6 +9,7 @@ from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_i
 
 CACHE_KEY = "cache:mcp:ai_news"
 CACHE_TTL_SECONDS = 3600
+PUBLISHED_NAMESPACE = "published:ai_news"
 HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
 HN_ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
 
@@ -154,5 +155,6 @@ async def fetch_latest_ai_news(
         CACHE_KEY,
         raw_items,
         ttl_seconds=CACHE_TTL_SECONDS,
+        seen_namespace=PUBLISHED_NAMESPACE,
     )
     return fresh_news[:max_items]

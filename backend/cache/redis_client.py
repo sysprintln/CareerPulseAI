@@ -98,6 +98,47 @@ class RedisCacheManager:
             logger.exception("Failed to atomically mark URL as seen | hash=%s", url_hash)
             raise
 
+    async def is_url_seen_in_namespace(self, url: str, namespace: str) -> bool:
+        """Check whether a URL has a permanent marker in a namespace."""
+        try:
+            return bool(await self.client.exists(self._scoped_seen_key(url, namespace)))
+        except Exception:
+            logger.exception("Failed to check namespaced URL deduplication | namespace=%s", namespace)
+            raise
+
+    async def mark_url_seen_if_new_in_namespace(self, url: str, namespace: str) -> bool:
+        """Atomically mark a URL permanently seen in a namespace."""
+        try:
+            return bool(await self.client.set(self._scoped_seen_key(url, namespace), "1", nx=True))
+        except Exception:
+            logger.exception("Failed to mark namespaced URL seen | namespace=%s", namespace)
+            raise
+    @staticmethod
+    def _scoped_seen_key(url: str, namespace: str) -> str:
+        return f"dedup:{namespace}:{RedisCacheManager.hash_url(url)}"
+
+    async def is_url_seen_with_ttl(self, url: str, namespace: str) -> bool:
+        """Check a namespace-scoped URL marker that expires automatically."""
+        try:
+            return bool(await self.client.exists(self._scoped_seen_key(url, namespace)))
+        except Exception:
+            logger.exception("Failed to check scoped URL deduplication | namespace=%s", namespace)
+            raise
+
+    async def mark_url_seen_if_new_with_ttl(
+        self, url: str, namespace: str, ttl_seconds: int
+    ) -> bool:
+        """Atomically mark a scoped URL seen until its TTL expires."""
+        try:
+            return bool(
+                await self.client.set(
+                    self._scoped_seen_key(url, namespace), "1", ex=ttl_seconds, nx=True
+                )
+            )
+        except Exception:
+            logger.exception("Failed to mark scoped URL seen | namespace=%s", namespace)
+            raise
+
     async def cache_pending_thread(
         self, thread_id: str, state_dict: Dict[str, Any]
     ) -> None:

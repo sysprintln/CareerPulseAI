@@ -29,7 +29,7 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText 
       setManualText(draft.draft_text || "");
       setIsEditingManual(false);
     }
-  }, [draft?.thread_id, draft?.revision_count, setManualText]);
+  }, [draft?.thread_id, draft?.revision_count, draft?.draft_text, setManualText]);
 
   if (!draft) {
     return (

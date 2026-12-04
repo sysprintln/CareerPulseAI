@@ -82,6 +82,7 @@ async def filter_and_cache_unseen_items(
     cache_key: str,
     raw_items: list[dict[str, Any]],
     ttl_seconds: int = 3600,
+    seen_namespace: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return newest unique URLs not previously marked seen in Redis."""
     fresh_items: list[dict[str, Any]] = []
@@ -99,7 +100,11 @@ async def filter_and_cache_unseen_items(
             continue
 
         seen_in_batch.add(normalized_url)
-        if not await redis_cache.is_url_seen(normalized_url):
+        if seen_namespace:
+            already_seen = await redis_cache.is_url_seen_in_namespace(normalized_url, seen_namespace)
+        else:
+            already_seen = await redis_cache.is_url_seen(normalized_url)
+        if not already_seen:
             fresh_items.append(item)
 
     await redis_cache.set_fast_cache(cache_key, fresh_items, ttl_seconds=ttl_seconds)

@@ -10,7 +10,13 @@ from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_i
 
 CACHE_KEY = "cache:mcp:ai_jobs:india:v1"
 CACHE_TTL_SECONDS = 7200
+JOB_DEDUP_NAMESPACE = "published:ai_jobs"
 REMOTEOK_AI_URL = "https://remoteok.com/api?tags=ai,machine-learning,llm"
+JOBICY_AI_URL = "https://jobicy.com/api/v2/remote-jobs?count=50&tag=ai"
+REMOTIVE_AI_URLS = (
+    "https://remotive.com/api/remote-jobs?search=artificial%20intelligence&limit=100",
+    "https://remotive.com/api/remote-jobs?search=machine%20learning&limit=100",
+)
 WWR_AI_RSS = "https://weworkremotely.com/categories/remote-programming-jobs.rss"
 USER_AGENT = "linkedin-ai-influencer/1.0"
 
@@ -165,6 +171,106 @@ async def _fetch_wwr_jobs(
     return jobs
 
 
+async def _fetch_jobicy_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Fetch AI-tagged remote jobs from Jobicy."""
+    try:
+        response = await client.get(JOBICY_AI_URL)
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Jobicy jobs request failed: %s", exc)
+        return []
+
+    jobs: list[dict[str, Any]] = []
+    for job in (payload.get("jobs") or []) if isinstance(payload, dict) else []:
+        title = (job.get("jobTitle") or "").strip()
+        company = (job.get("companyName") or "").strip()
+        description = clean_html_to_text(
+            job.get("jobDescription") or job.get("jobExcerpt") or "", max_chars=800
+        )
+        location = str(job.get("jobGeo") or "").strip()
+        tags = job.get("jobIndustry") or []
+        tag_text = " ".join(map(str, tags)) if isinstance(tags, list) else str(tags)
+        context = f"{title} {description} {tag_text}"
+        if not title or not _AI_JOB_KEYWORD_RE.search(context):
+            continue
+
+        is_india = bool(INDIA_LOCATION_RE.search(location))
+        is_worldwide = bool(WORLDWIDE_REMOTE_RE.search(location)) or bool(
+            re.search(r"\banywhere\b", location, re.IGNORECASE)
+        )
+        if not is_india and not is_worldwide:
+            continue
+
+        jobs.append({
+            "source": "Jobicy",
+            "title": title,
+            "company": company,
+            "role": title,
+            "location": location or ("India" if is_india else "Remote, worldwide"),
+            "salary": (job.get("salary") or "Remote / Competitive"),
+            "tags": tags if isinstance(tags, list) else [],
+            "url": (job.get("url") or "").strip(),
+            "summary": f"Location: {location}. {description}".strip(),
+            "published_at": normalize_published_at(job.get("pubDate") or job.get("datePosted")),
+            "category": "ai_jobs",
+            "india_priority": 0 if is_india else 1,
+        })
+    return jobs
+
+
+async def _fetch_remotive_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Fetch AI and machine-learning roles from Remotive."""
+    batches = await asyncio.gather(
+        *(client.get(url) for url in REMOTIVE_AI_URLS),
+        return_exceptions=True,
+    )
+    jobs: list[dict[str, Any]] = []
+    for response in batches:
+        if isinstance(response, Exception):
+            logger.warning("Remotive jobs request failed: %s", response)
+            continue
+        try:
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Remotive jobs response invalid: %s", exc)
+            continue
+
+        for job in (payload.get("jobs") or []) if isinstance(payload, dict) else []:
+            title = (job.get("title") or "").strip()
+            company = (job.get("company_name") or "").strip()
+            description = clean_html_to_text(job.get("description") or "", max_chars=800)
+            location = (job.get("candidate_required_location") or "").strip()
+            tags = job.get("tags") or []
+            tag_text = " ".join(map(str, tags)) if isinstance(tags, list) else str(tags)
+            context = f"{title} {description} {tag_text}"
+            if not title or not _AI_JOB_KEYWORD_RE.search(context):
+                continue
+
+            is_india = bool(INDIA_LOCATION_RE.search(location))
+            is_worldwide = bool(WORLDWIDE_REMOTE_RE.search(location)) or bool(
+                re.search(r"\banywhere\b", location, re.IGNORECASE)
+            )
+            if not is_india and not is_worldwide:
+                continue
+
+            jobs.append({
+                "source": "Remotive",
+                "title": title,
+                "company": company,
+                "role": title,
+                "location": location or ("India" if is_india else "Remote, worldwide"),
+                "salary": (job.get("salary") or "Remote / Competitive"),
+                "tags": tags if isinstance(tags, list) else [],
+                "url": (job.get("url") or "").strip(),
+                "summary": f"Location: {location}. {description}".strip(),
+                "published_at": normalize_published_at(job.get("publication_date")),
+                "category": "ai_jobs",
+                "india_priority": 0 if is_india else 1,
+            })
+    return jobs
+
 @jobs_mcp.tool()
 async def fetch_ai_jobs(
     force_refresh: bool = False,
@@ -188,12 +294,16 @@ async def fetch_ai_jobs(
             headers=headers,
             follow_redirects=True,
         ) as client:
-            remoteok_jobs, wwr_jobs = await asyncio.gather(
+            remoteok_jobs, wwr_jobs, jobicy_jobs, remotive_jobs = await asyncio.gather(
                 _fetch_remoteok_jobs(client),
                 _fetch_wwr_jobs(client),
+                _fetch_jobicy_jobs(client),
+                _fetch_remotive_jobs(client),
             )
 
-        raw_jobs: list[dict[str, Any]] = [*remoteok_jobs, *wwr_jobs]
+        raw_jobs: list[dict[str, Any]] = [
+            *remoteok_jobs, *wwr_jobs, *jobicy_jobs, *remotive_jobs
+        ]
         raw_jobs.sort(key=lambda job: job.get("india_priority", 1))
         for job in raw_jobs:
             job.pop("india_priority", None)
@@ -201,6 +311,7 @@ async def fetch_ai_jobs(
             CACHE_KEY,
             raw_jobs,
             ttl_seconds=CACHE_TTL_SECONDS,
+            seen_namespace=JOB_DEDUP_NAMESPACE,
         )
         logger.info("Fetched %d fresh India-focused AI jobs", len(fresh_jobs))
         return fresh_jobs[:max_items]

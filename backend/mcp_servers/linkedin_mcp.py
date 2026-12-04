@@ -187,8 +187,13 @@ async def publish_linkedin_post(
                 "author": author_urn,
                 "commentary": clean_text,
                 "visibility": "PUBLIC",
-                "distribution": {"feedDistribution": "MAIN_FEED"},
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
                 "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
             }
             post_url = LINKEDIN_REST_POSTS_URL
             post_headers = {
