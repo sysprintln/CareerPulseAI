@@ -27,6 +27,15 @@ from sqlalchemy.orm import (
 from config import settings
 
 
+def normalize_database_url(url: str) -> str:
+    """Ensure SQLAlchemy uses psycopg (v3) rather than defaulting to psycopg2."""
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg://", 1)
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return url
+
+
 # --- Enums for Strict Type Safety ---
 class ContentCategory(str, enum.Enum):
     AI_NEWS = "ai_news"
@@ -179,9 +188,11 @@ Index(
 
 
 # --- Database Engine & Session Factory ---
-database_url = getattr(settings, "sqlalchemy_database_url", None) or settings.DATABASE_URL
-if not database_url:
+raw_database_url = getattr(settings, "sqlalchemy_database_url", None) or settings.DATABASE_URL
+if not raw_database_url:
     raise ValueError("Database URL is not configured in settings.")
+
+database_url = normalize_database_url(raw_database_url)
 
 engine = create_engine(
     database_url,
