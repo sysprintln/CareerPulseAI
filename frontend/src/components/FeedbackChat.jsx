@@ -18,6 +18,9 @@ export default function FeedbackChat({
   draft,
   onSendFeedback,
   onApprove,
+  includeImage = true,
+  setIncludeImage,
+  hasImage = false,
   isBusy = false,
 }) {
   const [feedback, setFeedback] = useState("");
@@ -154,6 +157,12 @@ export default function FeedbackChat({
 
       {/* Final Approve & Publish to LinkedIn Button */}
       <div className="pt-4 mt-4 border-t border-slate-800 space-y-3">
+        {hasImage && (
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input type="checkbox" checked={includeImage} onChange={(event) => setIncludeImage?.(event.target.checked)} disabled={isBusy} className="h-4 w-4 accent-emerald-500" />
+            Include generated image in post
+          </label>
+        )}
         <button
           type="button"
           disabled={isBusy}

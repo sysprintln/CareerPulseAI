@@ -272,7 +272,7 @@ async def human_review_node(state: PostState) -> Command[Literal["publish_node",
         final_text = human_decision.get("manual_text") or state["draft_text"]
         return Command(
             goto="publish_node",
-            update={"draft_text": final_text, "status": "approved"},
+            update={"draft_text": final_text, "include_image": human_decision.get("include_image", True), "status": "approved"},
         )
 
     return Command(
@@ -352,10 +352,25 @@ def _finalize_published_post_sync(thread_id: str, urn: str, draft_text: str) -> 
             db.commit()
 
 
+def _remove_generated_meme_sync(image_path: str | None) -> None:
+    if not image_path:
+        return
+
+    generated_dir = os.path.realpath(os.path.join("assets", "memes", "generated"))
+    target_path = os.path.realpath(image_path)
+    try:
+        if os.path.commonpath([generated_dir, target_path]) != generated_dir:
+            logger.warning("Skipping cleanup for image outside generated meme directory: %s", image_path)
+            return
+        if os.path.isfile(target_path):
+            os.remove(target_path)
+    except (OSError, ValueError):
+        logger.exception("Failed to remove published meme image: %s", image_path)
+
 async def publish_node(state: PostState) -> dict[str, Any]:
     pub_res = await publish_linkedin_post(
         post_text=state["draft_text"],
-        local_image_path=state.get("meme_local_path"),
+        local_image_path=state.get("meme_local_path") if state.get("include_image", True) else None,
     )
     urn = pub_res.get("linkedin_urn", "urn:li:share:unknown")
 
@@ -366,6 +381,8 @@ async def publish_node(state: PostState) -> dict[str, Any]:
         urn,
         state["draft_text"],
     )
+    await asyncio.to_thread(_remove_generated_meme_sync, state.get("meme_local_path"))
+
 
     return {"status": "published", "linkedin_urn": urn}
 

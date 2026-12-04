@@ -21,6 +21,7 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [activeDraft, setActiveDraft] = useState(null);
   const [manualText, setManualText] = useState("");
+  const [includeImage, setIncludeImage] = useState(true);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [isActionBusy, setIsActionBusy] = useState(false);
@@ -138,6 +139,7 @@ export default function App() {
   const handleSelectDraft = (draft) => {
     setActiveDraft(draft);
     setManualText("");
+    setIncludeImage(true);
   };
 
   const handleTriggerNew = async (category) => {
@@ -191,7 +193,7 @@ export default function App() {
     try {
       const res = await axios.post(
         `${API_BASE}/api/workflows/${activeDraft.thread_id}/approve`,
-        { manual_text: manualText, include_image: true }
+        { manual_text: manualText, include_image: includeImage }
       );
       showToast(
         "success",
@@ -529,6 +531,9 @@ export default function App() {
         draft={activeDraft}
         onSendFeedback={handleSendFeedback}
         onApprove={handleApprove}
+        includeImage={includeImage}
+        setIncludeImage={setIncludeImage}
+        hasImage={Boolean(activeDraft?.meme_web_url)}
         isBusy={isActionBusy || isGenerating}
       />
     </div>

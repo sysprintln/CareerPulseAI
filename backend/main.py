@@ -577,7 +577,7 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     config = {"configurable": {"thread_id": thread_id}}
 
     # Resume the workflow with approve action
-    resume_payload = {"action": "approve", "manual_text": req.manual_text}
+    resume_payload = {"action": "approve", "manual_text": req.manual_text, "include_image": req.include_image}
 
     try:
         final_state = await graph.ainvoke(

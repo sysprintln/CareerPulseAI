@@ -31,5 +31,6 @@ class PostState(TypedDict):
     # Human-in-the-loop (HITL) & publishing state
     human_feedback: str | None  # Latest instruction from React chat UI
     revision_count: int
+    include_image: bool  # Whether to attach the generated meme when publishing
     status: PostStatus
     linkedin_urn: str | None
