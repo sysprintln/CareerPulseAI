@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "ai-pulse-publisher",
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.js",
+    "externalEndpoints": {
+      "submitPost": {
+        "endpoint": "/external/submit-post",
+        "scopes": ["global"]
+      }
+    }
+  },
+  "permissions": {
+    "reddit": {
+      "enable": true
+    }
+  },
+  "scripts": {
+    "dev": "npm run build:server -- --watch"
+  }
+}

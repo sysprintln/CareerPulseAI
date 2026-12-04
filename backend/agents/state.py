@@ -30,11 +30,12 @@ class PostState(TypedDict):
     upload_media_path: str | None
     upload_media_type: str | None  # image or video
     upload_media_url: str | None
-    upload_media_url: str | None
 
     # Human-in-the-loop (HITL) & publishing state
     human_feedback: str | None  # Latest instruction from React chat UI
     revision_count: int
-    include_image: bool  # Whether to attach the generated meme when publishing
+    include_image: bool
+    publish_linkedin: bool
+    publish_reddit: bool
     status: PostStatus
     linkedin_urn: str | None

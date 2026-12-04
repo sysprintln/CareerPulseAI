@@ -6,10 +6,10 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,8 +25,8 @@ configure_library_warning_filters()
 
 from agents.graph import get_compiled_graph
 from cache.redis_client import redis_cache
-from config import settings
-from db.models import MemeTemplate, get_db, init_db
+from config import ENV_PATH, settings
+from db.models import ContentCategory, MemeTemplate, Post, PostStatus, SessionLocal, get_db, init_db
 from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import get_linkedin_credentials, save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news
@@ -168,11 +168,17 @@ class FeedbackRequest(BaseModel):
     feedback: str = Field(..., min_length=1, description="Revision instructions for the draft or meme.")
 
 
+class RedditSetupRequest(BaseModel):
+    endpoint: str = Field(..., min_length=1, max_length=2048)
+    managed_token: str = Field(..., min_length=16, max_length=4096)
+    subreddit: str = Field(..., min_length=2, max_length=21)
+
+
 class ApproveRequest(BaseModel):
     manual_text: str | None = Field(default=None, description="Optional manual text override before publishing.")
     include_image: bool = True
-    media_path: str | None = None
-    media_type: Literal["image", "video"] | None = None
+    publish_linkedin: bool = True
+    publish_reddit: bool = False
 
 
 class MemeTemplateCoordinateSave(BaseModel):
@@ -519,6 +525,48 @@ async def trigger_new_draft(req: TriggerRequest):
     }
 
 
+def _list_published_posts_sync(platform: str, page: int, page_size: int) -> dict[str, Any]:
+    with SessionLocal() as db:
+        query = db.query(Post).filter(Post.status == PostStatus.PUBLISHED)
+        if platform == "linkedin":
+            query = query.filter(Post.published_linkedin.is_(True))
+        elif platform == "reddit":
+            query = query.filter(Post.published_reddit.is_(True))
+        total = query.count()
+        records = (
+            query.order_by(Post.updated_at.desc(), Post.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        items = []
+        for post in records:
+            platforms = []
+            if post.published_linkedin:
+                platforms.append("linkedin")
+            if post.published_reddit:
+                platforms.append("reddit")
+            items.append({
+                "thread_id": post.thread_id,
+                "category": post.category.value if hasattr(post.category, "value") else str(post.category),
+                "draft_text": post.draft_text,
+                "source_url": post.source_url,
+                "linkedin_urn": post.linkedin_urn,
+                "reddit_url": post.reddit_url,
+                "platforms": platforms,
+                "published_at": (post.updated_at or post.created_at).isoformat(),
+            })
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": (total + page_size - 1) // page_size}
+
+
+@app.get("/api/posts/published", tags=["Published Posts"])
+async def list_published_posts(
+    platform: Literal["all", "linkedin", "reddit"] = "all",
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+):
+    return await asyncio.to_thread(_list_published_posts_sync, platform, page, page_size)
+
 @app.get("/api/workflows/pending", tags=["LangGraph HITL Workflows"])
 async def list_pending_drafts():
     """Fetches all paused drafts directly from Redis in <10ms."""
@@ -635,6 +683,85 @@ async def clear_draft_media(thread_id: str):
     await redis_cache.cache_pending_thread(thread_id, pending)
     return {"message": "Replacement media removed."}
 
+def _update_env_values(path: str, values: dict[str, str]) -> None:
+    env_path = os.path.realpath(path)
+    existing_lines: list[str] = []
+    if os.path.isfile(env_path):
+        with open(env_path, "r", encoding="utf-8") as source:
+            existing_lines = source.read().splitlines()
+    pending = dict(values)
+    result: list[str] = []
+    for line in existing_lines:
+        key, separator, _value = line.partition("=")
+        if separator and key in pending:
+            result.append(f"{key}={pending.pop(key)}")
+        else:
+            result.append(line)
+    result.extend(f"{key}={value}" for key, value in pending.items())
+    contents = "\n".join(result) + "\n"
+    temporary = f"{env_path}.{uuid.uuid4().hex}.tmp"
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as destination:
+            destination.write(contents)
+            destination.flush()
+            os.fsync(destination.fileno())
+        if os.path.exists(env_path):
+            with open(temporary, "r", encoding="utf-8") as source:
+                updated_contents = source.read()
+            with open(env_path, "w", encoding="utf-8", newline="\n") as destination:
+                destination.write(updated_contents)
+                destination.flush()
+                os.fsync(destination.fileno())
+            os.chmod(env_path, 0o600)
+        else:
+            os.rename(temporary, env_path)
+            os.chmod(env_path, 0o600)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+@app.post("/auth/reddit/configure", tags=["Reddit Publishing"])
+async def configure_reddit(request: RedditSetupRequest) -> dict[str, Any]:
+    endpoint = request.endpoint.strip()
+    parsed = urlparse(endpoint)
+    subreddit = request.subreddit.strip().removeprefix("r/")
+    managed_token = request.managed_token.strip()
+    if not managed_token.startswith("devvit_at_"):
+        raise HTTPException(status_code=400, detail="Managed token must be a Devvit app token starting with devvit_at_.")
+    if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith("-external.devvit.net"):
+        raise HTTPException(status_code=400, detail="Enter the HTTPS Devvit external endpoint URL.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise HTTPException(status_code=400, detail="Endpoint URL must not include credentials, query parameters, or fragments.")
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,21}", subreddit):
+        raise HTTPException(status_code=400, detail="Enter a valid subreddit name without r/.")
+
+    values = {
+        "DEVVIT_REDDIT_ENDPOINT": endpoint,
+        "DEVVIT_REDDIT_MANAGED_TOKEN": managed_token,
+        "REDDIT_SUBREDDIT": subreddit,
+    }
+    try:
+        await asyncio.to_thread(_update_env_values, str(ENV_PATH), values)
+    except OSError as exc:
+        logger.exception("Failed writing Reddit integration settings")
+        raise HTTPException(status_code=500, detail="Could not write Reddit settings to .env.") from exc
+
+    for key, value in values.items():
+        os.environ[key] = value
+        setattr(settings, key, value)
+    return {"configured": True, "subreddit": subreddit}
+
+@app.get("/auth/reddit/status", tags=["Reddit Publishing"])
+async def reddit_status() -> dict[str, Any]:
+    configured = all((
+        settings.DEVVIT_REDDIT_ENDPOINT,
+        settings.DEVVIT_REDDIT_MANAGED_TOKEN,
+        settings.REDDIT_SUBREDDIT,
+    ))
+    return {"configured": bool(configured), "subreddit": settings.REDDIT_SUBREDDIT or None}
+
+
 @app.post("/api/workflows/{thread_id}/approve", tags=["LangGraph HITL Workflows"])
 async def approve_and_publish(thread_id: str, req: ApproveRequest):
     """Resumes a paused LangGraph thread with 'approve' and publishes to LinkedIn."""
@@ -649,7 +776,17 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     config = {"configurable": {"thread_id": thread_id}}
 
     # Resume the workflow with approve action
-    resume_payload = {"action": "approve", "manual_text": req.manual_text, "include_image": req.include_image, "media_path": existing.get("upload_media_path"), "media_type": existing.get("upload_media_type")}
+    if not req.publish_linkedin and not req.publish_reddit:
+        raise HTTPException(status_code=400, detail="Select at least one publishing platform.")
+    resume_payload = {
+        "action": "approve",
+        "manual_text": req.manual_text,
+        "include_image": req.include_image,
+        "media_path": existing.get("upload_media_path"),
+        "media_type": existing.get("upload_media_type"),
+        "publish_linkedin": req.publish_linkedin,
+        "publish_reddit": req.publish_reddit,
+    }
 
     try:
         final_state = await graph.ainvoke(
@@ -663,6 +800,9 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
     return {
         "message": "🚀 Published to LinkedIn!",
         "linkedin_urn": final_state.get("linkedin_urn"),
+        "reddit_url": final_state.get("reddit_url"),
+        "platform_results": final_state.get("platform_results", {}),
+        "platform_errors": final_state.get("platform_errors", {}),
         "status": final_state.get("status"),
     }
 

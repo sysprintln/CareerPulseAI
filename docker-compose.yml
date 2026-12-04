@@ -50,6 +50,7 @@ services:
 
   backend:
     build: *backend-build
+    user: "${BACKEND_UID:-1000}:${BACKEND_GID:-1000}"
     pull_policy: missing
     init: true
     container_name: linkedin_ai_backend
@@ -59,6 +60,7 @@ services:
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
+      - ./.env:/app/.env
       - ./backend/assets:/app/assets
     depends_on:
       postgres:

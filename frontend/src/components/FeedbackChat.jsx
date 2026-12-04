@@ -18,6 +18,11 @@ export default function FeedbackChat({
   draft,
   onSendFeedback,
   onApprove,
+  publishLinkedIn = true,
+  setPublishLinkedIn,
+  publishReddit = false,
+  setPublishReddit,
+  redditConfigured = false,
   includeImage = true,
   setIncludeImage,
   hasImage = false,
@@ -155,8 +160,20 @@ export default function FeedbackChat({
         </form>
       </div>
 
-      {/* Final Approve & Publish to LinkedIn Button */}
+      {/* Choose publishing destinations */}
       <div className="pt-4 mt-4 border-t border-slate-800 space-y-3">
+        <p className="text-xs font-semibold text-slate-300">Publish to</p>
+        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input type="checkbox" checked={publishLinkedIn} onChange={(event) => setPublishLinkedIn?.(event.target.checked)} disabled={isBusy} className="h-4 w-4 accent-blue-500" />
+          LinkedIn
+        </label>
+        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input type="checkbox" checked={publishReddit} onChange={(event) => setPublishReddit?.(event.target.checked)} disabled={isBusy} className="h-4 w-4 accent-orange-500" />
+          Reddit
+        </label>
+        {publishReddit && !redditConfigured && (
+          <p className="text-xs text-amber-400">Configure Reddit OAuth credentials and subreddit in backend .env before publishing.</p>
+        )}
         {hasImage && (
           <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
             <input type="checkbox" checked={includeImage} onChange={(event) => setIncludeImage?.(event.target.checked)} disabled={isBusy} className="h-4 w-4 accent-emerald-500" />
@@ -172,12 +189,12 @@ export default function FeedbackChat({
           {isBusy && activeAction === "publishing" ? (
             <>
               <Loader2 size={18} className="animate-spin" />
-              <span>Publishing to LinkedIn...</span>
+              <span>Publishing to selected platforms...</span>
             </>
           ) : (
             <>
               <CheckCircle2 size={18} />
-              <span>Approve &amp; Publish to LinkedIn</span>
+              <span>Approve &amp; Publish</span>
             </>
           )}
         </button>

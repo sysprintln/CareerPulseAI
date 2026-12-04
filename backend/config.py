@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     LINKEDIN_REDIRECT_URI: str = "http://localhost:8000/auth/linkedin/callback"
     FRONTEND_URL: str = "http://localhost:3000"
 
+    # Reddit publishing via the Devvit external-endpoint bridge
+    DEVVIT_REDDIT_ENDPOINT: str = ""
+    DEVVIT_REDDIT_MANAGED_TOKEN: str = ""
+    REDDIT_SUBREDDIT: str = ""
+
     # Google OAuth and private-app access control
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""

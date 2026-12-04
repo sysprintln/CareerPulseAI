@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
-import { Target, CheckCircle2, AlertCircle, X, RefreshCw } from "lucide-react";
+import { Target, CheckCircle2, AlertCircle, X, RefreshCw, LogOut, ListChecks } from "lucide-react";
 import SidebarQueue from "./components/SidebarQueue";
 import LinkedInPreview from "./components/LinkedInPreview";
 import FeedbackChat from "./components/FeedbackChat";
 import MemeTemplateEditor from "./components/MemeTemplateEditor";
+import PublishedPosts from "./components/PublishedPosts";
 
 const API_BASE =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE) ||
@@ -18,10 +19,14 @@ export default function App() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authenticatedEmail, setAuthenticatedEmail] = useState("");
   const [drafts, setDrafts] = useState([]);
+  const [activeTab, setActiveTab] = useState("drafts");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [activeDraft, setActiveDraft] = useState(null);
   const [manualText, setManualText] = useState("");
   const [includeImage, setIncludeImage] = useState(true);
+  const [publishLinkedIn, setPublishLinkedIn] = useState(true);
+  const [publishReddit, setPublishReddit] = useState(false);
+  const [redditConfigured, setRedditConfigured] = useState(false);
   const [uploadedMedia, setUploadedMedia] = useState(null);
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -34,6 +39,11 @@ export default function App() {
   const [isLinkedInConnected, setIsLinkedInConnected] = useState(false);
   const [linkedInStatus, setLinkedInStatus] = useState("disconnected");
   const [isLinkedInConnecting, setIsLinkedInConnecting] = useState(false);
+  const [showRedditSetup, setShowRedditSetup] = useState(false);
+  const [redditEndpoint, setRedditEndpoint] = useState("");
+  const [redditManagedToken, setRedditManagedToken] = useState("");
+  const [redditSubreddit, setRedditSubreddit] = useState("");
+  const [isSavingRedditSetup, setIsSavingRedditSetup] = useState(false);
 
   const [deleteModal, setDeleteModal] = useState({
     show: false,
@@ -66,6 +76,40 @@ export default function App() {
       console.error("Failed to check LinkedIn connection:", err);
     }
   }, []);
+
+  const refreshRedditStatus = useCallback(async () => {
+    try {
+      const { data } = await axios.get(`${API_BASE}/auth/reddit/status`);
+      setRedditConfigured(Boolean(data.configured));
+      if (data.subreddit) setRedditSubreddit(data.subreddit);
+    } catch {
+      setRedditConfigured(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshRedditStatus();
+  }, [refreshRedditStatus]);
+
+  const handleSaveRedditSetup = async (event) => {
+    event.preventDefault();
+    setIsSavingRedditSetup(true);
+    try {
+      await axios.post(`${API_BASE}/auth/reddit/configure`, {
+        endpoint: redditEndpoint,
+        managed_token: redditManagedToken,
+        subreddit: redditSubreddit,
+      });
+      setRedditManagedToken("");
+      await refreshRedditStatus();
+      setShowRedditSetup(false);
+      showToast("success", "Reddit Devvit connection saved to backend .env.");
+    } catch (error) {
+      showToast("error", error.response?.data?.detail || "Could not save Reddit connection.");
+    } finally {
+      setIsSavingRedditSetup(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -203,11 +247,15 @@ export default function App() {
         {
           manual_text: manualText.trim() ? manualText : (activeDraft.draft_text || ""),
           include_image: includeImage,
+          publish_linkedin: publishLinkedIn,
+          publish_reddit: publishReddit,
         }
       );
+      const postedTo = Object.keys(res.data.platform_results || {}).join(" and ") || "selected platform";
+      const failedOn = Object.keys(res.data.platform_errors || {}).join(" and ");
       showToast(
-        "success",
-        `Published to LinkedIn! URN: ${res.data.linkedin_urn}`
+        failedOn ? "error" : "success",
+        `Published to ${postedTo}${res.data.reddit_url ? `: ${res.data.reddit_url}` : ""}${failedOn ? `. Failed on ${failedOn}; check Reddit credentials or backend logs.` : ""}`
       );
       setActiveDraft(null);
       setManualText("");
@@ -376,6 +424,31 @@ export default function App() {
         <MemeTemplateEditor onClose={() => setShowMemeEditor(false)} />
       )}
 
+      {showRedditSetup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form onSubmit={handleSaveRedditSetup} className="w-full max-w-lg space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <div>
+              <h2 className="text-lg font-bold text-white">Configure Reddit via Devvit</h2>
+              <p className="mt-1 text-xs text-slate-400">Devvit login alone doesn’t provide these values. Create/upload/install the bridge app, then paste its managed external endpoint URL and managed token.</p>
+            </div>
+            <label className="block text-xs text-slate-300">Devvit HTTPS external endpoint
+              <input required type="url" value={redditEndpoint} onChange={(event) => setRedditEndpoint(event.target.value)} placeholder="https://app-subreddit-external.devvit.net/external/submit-post" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+            </label>
+            <label className="block text-xs text-slate-300">Managed token secret
+              <input required type="password" autoComplete="new-password" value={redditManagedToken} onChange={(event) => setRedditManagedToken(event.target.value)} placeholder="devvit_at_…" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+            </label>
+            <label className="block text-xs text-slate-300">Target subreddit (without r/)
+              <input required pattern="[A-Za-z0-9_]{2,21}" value={redditSubreddit} onChange={(event) => setRedditSubreddit(event.target.value)} placeholder="yoursubreddit" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+            </label>
+            <p className="text-[11px] text-amber-300">The endpoint and token are saved to backend .env; the token is never returned to the browser.</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowRedditSetup(false)} disabled={isSavingRedditSetup} className="rounded-lg bg-slate-800 px-4 py-2 text-xs text-slate-300">Cancel</button>
+              <button type="submit" disabled={isSavingRedditSetup} className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{isSavingRedditSetup ? "Saving…" : "Save Reddit setup"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {deleteModal.show && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
           <div className="bg-slate-900 rounded-lg p-6 w-full max-w-md mx-4 border border-slate-800 shadow-xl">
@@ -446,6 +519,12 @@ export default function App() {
         </div>
       )}
 
+      <aside className="flex h-screen w-16 shrink-0 flex-col items-center gap-2 border-r border-slate-800 bg-slate-900 py-4">
+        <button type="button" onClick={() => setActiveTab("drafts")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "drafts" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Drafts</button>
+        <button type="button" onClick={() => setActiveTab("published")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "published" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Published</button>
+      </aside>
+
+      {activeTab === "published" ? <PublishedPosts /> : <>
       <SidebarQueue
         drafts={drafts}
         selectedCategory={selectedCategory}
@@ -462,72 +541,65 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0 h-screen">
         <header className="h-12 px-6 border-b border-slate-800/80 bg-slate-900/50 flex items-center justify-between shrink-0">
-          <span className="text-xs text-slate-400">
-            Pending Queue:{" "}
-            <strong className="text-slate-200">{drafts.length}</strong>{" "}
-            {drafts.length === 1 ? "thread" : "threads"}
+          <span className="flex items-center gap-1.5 text-xs text-slate-400" title="Pending queue">
+            <ListChecks size={16} />
+            <strong className="text-slate-200">{drafts.length}</strong>
           </span>
 
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-500">{authenticatedEmail}</span>
+            <span className="max-w-40 truncate text-xs text-slate-500" title={authenticatedEmail}>{authenticatedEmail}</span>
             <button
               type="button"
-              onClick={handleGoogleLogout}
-              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-            >
-              Sign out
-            </button>
-            {isLinkedInConnected ? (
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <CheckCircle2
-                  size={13}
-                  className="text-emerald-400 shrink-0"
-                />{" "}
-                Connected
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleLinkedInConnect}
-                disabled={isLinkedInConnecting}
-                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:bg-slate-700 border border-slate-700/80 transition cursor-pointer disabled:opacity-50"
-                title={`LinkedIn: ${linkedInStatus}`}
-              >
-                <RefreshCw
-                  size={13}
-                  className={isLinkedInConnecting ? "animate-spin" : ""}
-                />{" "}
-                Connect
-              </button>
-            )}
-
-            {linkedInStatus && (
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span>{linkedInStatus}</span>
-              </div>
-            )}
+              onClick={refreshLinkedInStatus}
+              aria-label={`Google signed in as ${authenticatedEmail}`}
+              title={`Google: ${authenticatedEmail}`}
+              className="rounded-lg p-2 text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-600"
+            >G</button>
+            <button
+              type="button"
+              onClick={isLinkedInConnected ? refreshLinkedInStatus : handleLinkedInConnect}
+              disabled={isLinkedInConnecting}
+              aria-label={isLinkedInConnected ? "LinkedIn connected" : "Connect LinkedIn"}
+              title={`LinkedIn: ${isLinkedInConnected ? "connected" : linkedInStatus}`}
+              className={`rounded-lg p-2 text-xs font-bold text-white disabled:opacity-50 ${isLinkedInConnected ? "bg-emerald-700 hover:bg-emerald-600" : "bg-red-700 hover:bg-red-600"}`}
+            >in</button>
 
             <button
               type="button"
               onClick={() => fetchPending({ showSpinner: true })}
               disabled={isRefreshing}
               title="Refresh pending queue"
-              className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white border border-slate-700/80 transition cursor-pointer disabled:opacity-50"
+              aria-label="Refresh pending queue"
+              className="rounded-lg border border-slate-700/80 bg-slate-800/80 p-2 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
             >
-              <RefreshCw
-                size={13}
-                className={isRefreshing ? "animate-spin" : ""}
-              />
-              Refresh
+              <RefreshCw size={15} className={isRefreshing ? "animate-spin" : ""} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRedditSetup(true)}
+              aria-label={redditConfigured ? `Reddit configured for r/${redditSubreddit}` : "Configure Reddit"}
+              title={redditConfigured ? `Reddit: r/${redditSubreddit}` : "Configure Reddit Devvit connection"}
+              className={`rounded-lg p-2 text-xs font-bold text-white ${redditConfigured ? "bg-emerald-700 hover:bg-emerald-600" : "bg-red-700 hover:bg-red-600"}`}
+            >R</button>
+            <button
+              type="button"
+              onClick={handleGoogleLogout}
+              aria-label="Sign out"
+              title="Sign out"
+              className="rounded-lg bg-slate-800 p-2 text-slate-300 hover:bg-red-700 hover:text-white"
+            >
+              <LogOut size={16} />
             </button>
 
             <button
               type="button"
               onClick={() => setShowMemeEditor(true)}
-              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 transition cursor-pointer"
+              aria-label="Open meme box editor"
+              title="Meme Box Editor"
+              className="rounded-lg border border-slate-700 bg-slate-800 p-2 text-blue-400 transition hover:bg-slate-700"
             >
-              <Target size={13} className="text-blue-400" />
-              Meme Box Editor
+              <Target size={16} />
             </button>
           </div>
         </header>
@@ -549,9 +621,15 @@ export default function App() {
         onApprove={handleApprove}
         includeImage={includeImage}
         setIncludeImage={setIncludeImage}
+        publishLinkedIn={publishLinkedIn}
+        setPublishLinkedIn={setPublishLinkedIn}
+        publishReddit={publishReddit}
+        setPublishReddit={setPublishReddit}
+        redditConfigured={redditConfigured}
         hasImage={Boolean(activeDraft?.meme_web_url || uploadedMedia?.media_url)}
         isBusy={isActionBusy || isGenerating}
       />
+      </>}
     </div>
   );
 }

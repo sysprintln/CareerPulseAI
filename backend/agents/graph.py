@@ -279,6 +279,8 @@ async def human_review_node(state: PostState) -> Command[Literal["publish_node",
                 "include_image": human_decision.get("include_image", True),
                 "upload_media_path": human_decision.get("media_path"),
                 "upload_media_type": human_decision.get("media_type"),
+                "publish_linkedin": human_decision.get("publish_linkedin", True),
+                "publish_reddit": human_decision.get("publish_reddit", False),
                 "status": "approved",
             },
         )
@@ -349,16 +351,26 @@ async def reviser_node(state: PostState) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # 7. Publish to LinkedIn + Evict Redis Cache + Save RAG Embedding
 # ------------------------------------------------------------------
-def _finalize_published_post_sync(thread_id: str, urn: str, draft_text: str) -> None:
+def _finalize_published_post_sync(
+    thread_id: str,
+    urn: str | None,
+    draft_text: str,
+    published_linkedin: bool,
+    published_reddit: bool,
+    reddit_url: str | None,
+) -> None:
     embedding = get_embedding(draft_text)
     with SessionLocal() as db:
         post_record = db.query(Post).filter_by(thread_id=thread_id).first()
         if post_record:
             post_record.status = PostStatus.PUBLISHED
-            post_record.linkedin_urn = urn
+            if urn:
+                post_record.linkedin_urn = urn
+            post_record.reddit_url = reddit_url
+            post_record.published_linkedin = published_linkedin
+            post_record.published_reddit = published_reddit
             post_record.embedding = embedding
             db.commit()
-
 
 def _remove_generated_meme_sync(image_path: str | None) -> None:
     if not image_path:
@@ -384,25 +396,50 @@ async def publish_node(state: PostState) -> dict[str, Any]:
     if state.get("include_image", True):
         selected_media_path = state.get("upload_media_path") or state.get("meme_local_path")
         selected_media_type = state.get("upload_media_type") if state.get("upload_media_path") else ("image" if selected_media_path else None)
-    pub_res = await publish_linkedin_post(
-        post_text=state["draft_text"],
-        local_image_path=selected_media_path,
-        media_type=selected_media_type,
-    )
-    urn = pub_res.get("linkedin_urn", "urn:li:share:unknown")
+    results: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    if state.get("publish_linkedin", True):
+        try:
+            results["linkedin"] = await publish_linkedin_post(
+                post_text=state["draft_text"],
+                local_image_path=selected_media_path,
+                media_type=selected_media_type,
+            )
+        except Exception as exc:
+            logger.exception("LinkedIn publishing failed | thread_id=%s", state["thread_id"])
+            errors["linkedin"] = str(exc)
 
+    if state.get("publish_reddit", False):
+        try:
+            from mcp_servers.reddit_publisher import publish_reddit_post
+
+            results["reddit"] = await publish_reddit_post(
+                title=state.get("source_title") or "AI update",
+                body=state["draft_text"],
+            )
+        except Exception as exc:
+            logger.exception("Reddit publishing failed | thread_id=%s", state["thread_id"])
+            errors["reddit"] = str(exc)
+
+    if not results:
+        raise RuntimeError("Publishing failed for every selected platform: " + "; ".join(errors.values()))
+    urn = results.get("linkedin", {}).get("linkedin_urn")
+    reddit_url = results.get("reddit", {}).get("url")
     await redis_cache.evict_pending_thread(state["thread_id"])
     await asyncio.to_thread(
         _finalize_published_post_sync,
         state["thread_id"],
         urn,
         state["draft_text"],
+        "linkedin" in results,
+        "reddit" in results,
+        reddit_url,
     )
     await asyncio.to_thread(_remove_generated_meme_sync, state.get("meme_local_path"))
     await asyncio.to_thread(_remove_generated_meme_sync, state.get("upload_media_path"))
 
 
-    return {"status": "published", "linkedin_urn": urn}
+    return {"status": "published", "linkedin_urn": urn, "reddit_url": reddit_url, "platform_results": results, "platform_errors": errors}
 
 
 # Keep the async PostgreSQL checkpointer open for the process lifetime so

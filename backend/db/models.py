@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     Index,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import (
@@ -88,6 +90,9 @@ class Post(Base):
 
     # LinkedIn Publish Metadata & Semantic Deduplication Vector (384 dims for all-MiniLM-L6-v2)
     linkedin_urn: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    reddit_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    published_linkedin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    published_reddit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     embedding: Mapped[Optional[List[float]]] = mapped_column(Vector(384), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
@@ -195,6 +200,14 @@ SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 def init_db() -> None:
     """Creates all tables and HNSW pgvector indexes if they don't exist."""
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE posts ADD COLUMN IF NOT EXISTS reddit_url VARCHAR(1024)"))
+        connection.execute(text("ALTER TABLE posts ADD COLUMN IF NOT EXISTS published_linkedin BOOLEAN NOT NULL DEFAULT FALSE"))
+        connection.execute(text("ALTER TABLE posts ADD COLUMN IF NOT EXISTS published_reddit BOOLEAN NOT NULL DEFAULT FALSE"))
+        connection.execute(text(
+            "UPDATE posts SET published_linkedin = TRUE "
+            "WHERE status = 'PUBLISHED' AND linkedin_urn IS NOT NULL AND published_linkedin = FALSE"
+        ))
 
 
 def get_db() -> Generator[Session, None, None]:

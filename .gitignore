@@ -12,12 +12,16 @@ redis_data/
 assets/memes/generated/*.png
 assets/memes/generated/*.jpg
 
-assets/memes/templates/*.png
-assets/memes/templates/*.jpg
+backend/assets/memes/generated/*.png
+backend/assets/memes/generated/*.jpg
 
 # Frontend
 
 frontend/node_modules/
+
+# Devvit generated dependencies and bundles
+reddit-devvit/node_modules/
+reddit-devvit/dist/
 frontend/dist/
 
 
