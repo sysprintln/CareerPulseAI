@@ -1,57 +1,59 @@
 import json
 import logging
 import re
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agents.llm_wrapper import get_llm_factory
+from services.meme_catalog import MEME_TEMPLATE_IDS
 
 logger = logging.getLogger("Meme_Agent")
 
-ALLOWED_TEMPLATES = (
-    "drake_hotline",
-    "distracted_boyfriend",
-    "midwit",
-    "two_buttons",
-    "grus_plan",
-)
+ALLOWED_TEMPLATES = MEME_TEMPLATE_IDS
+_TEMPLATE_LIST = ", ".join(ALLOWED_TEMPLATES)
 
-SYSTEM_PROMPT = """You are a social media manager and tech meme creator.
-Read the topic summary and produce a viral, humorous tech meme concept.
-Return ONLY a single valid JSON object with no surrounding prose or markdown fences.
+SYSTEM_PROMPT = f"""You are a social media manager and tech meme creator.
+Read the topic summary and produce a funny, source-specific technology meme concept.
+Return ONLY one valid JSON object with no surrounding prose or markdown fences.
 
 Use this schema:
-{
+{{
   "mode": "template",
-  "template_id": "drake_hotline",
-  "top_text": "Top setup or caption",
-  "bottom_text": "Bottom punchline",
+  "template_id": "two_buttons",
+  "top_text": "Short setup, at most 12 words",
+  "bottom_text": "Specific punchline, at most 12 words",
   "ai_image_prompt": null,
-  "linkedin_caption": "Short, engaging LinkedIn post for the meme."
-}
+  "linkedin_caption": "Short, engaging LinkedIn caption."
+}}
 
 Rules:
 - "mode" must be "template" or "ai_custom".
-- When "mode" is "template", set "template_id" to one of: drake_hotline, distracted_boyfriend, midwit, two_buttons, grus_plan, and set "ai_image_prompt" to null.
-- When "mode" is "ai_custom", set "ai_image_prompt" to a detailed visual description with no text inside the image, and set "template_id" to null.
+- For "template", choose exactly one template_id from: {_TEMPLATE_LIST}.
+- Choose a layout that fits the joke: contrast, distraction, dilemma, escalation, debugging, deployment, or expectation versus reality.
+- Keep both captions punchy, conversational, source-specific, and under 12 words. The bottom caption should deliver the joke.
+- Preserve source facts. Do not invent claims, use personal insults, or put long text in the image prompt.
+- For "ai_custom", provide a detailed image prompt with no text in the image and set template_id to null.
 """
 
 
 class MemeConcept(BaseModel):
     mode: Literal["template", "ai_custom"] = "template"
-    template_id: Optional[Literal[
-        "drake_hotline",
-        "distracted_boyfriend",
-        "midwit",
-        "two_buttons",
-        "grus_plan",
-    ]] = "drake_hotline"
+    template_id: str | None = "two_buttons"
     top_text: str = Field(..., min_length=1)
     bottom_text: str = Field(..., min_length=1)
-    ai_image_prompt: Optional[str] = None
+    ai_image_prompt: str | None = None
     linkedin_caption: str = Field(..., min_length=1)
+
+    @field_validator("template_id")
+    @classmethod
+    def validate_template_id(cls, value: str | None, info):
+        if value is not None and value not in ALLOWED_TEMPLATES:
+            raise ValueError(f"template_id must be one of {ALLOWED_TEMPLATES}")
+        if info.data.get("mode", "template") == "template" and value is None:
+            raise ValueError("template mode requires a template_id")
+        return value
 
 
 def _extract_json_payload(raw_text: str) -> str:
@@ -66,14 +68,16 @@ def _extract_json_payload(raw_text: str) -> str:
 
 
 def _fallback_meme_concept(topic_tldr: str) -> MemeConcept:
-    """Return a usable local concept when both model providers are unavailable."""
-    compact_tldr = re.sub(r"\s+", " ", topic_tldr).strip()
-    if len(compact_tldr) > 120:
-        compact_tldr = f"{compact_tldr[:117].rstrip()}..."
+    """Return a concise local meme when both model providers are unavailable."""
+    normalized = re.sub(r"\s+", " ", topic_tldr).strip()
+    words = normalized.split()
+    subject = " ".join(words[:7]).rstrip(".,:;!?") or "the latest tech change"
     return MemeConcept(
-        top_text="WHEN THE AI DEMO LOOKS PERFECT",
-        bottom_text=f"BUT PROD STILL SAYS: {compact_tldr}",
-        linkedin_caption="AI systems are impressive right up until production adds real-world constraints.",
+        mode="template",
+        template_id="two_buttons",
+        top_text=f"SHIP {subject.upper()}",
+        bottom_text="ADD TESTS, LOGGING, AND A ROLLBACK",
+        linkedin_caption="The demo is the easy part. Production is where the real engineering begins.",
     )
 
 
@@ -84,13 +88,10 @@ def _parse_meme_concept(raw_content: Any) -> MemeConcept:
 
 
 async def generate_meme_concept(topic_tldr: str, category: str) -> Dict[str, Any]:
-    """Generate a meme concept while tolerating provider format/API failures."""
+    """Generate and validate a meme concept, with one retry and a local fallback."""
     if not topic_tldr.strip():
         raise ValueError("topic_tldr must not be empty.")
 
-    # Do not request provider-native JSON/tool schemas: the configured Groq
-    # reasoning model does not support them. Parse the explicitly requested
-    # JSON ourselves and keep a local fallback for provider outages.
     llm = get_llm_factory(temperature=0)
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
@@ -106,8 +107,8 @@ async def generate_meme_concept(topic_tldr: str, category: str) -> Dict[str, Any
             if attempt == 0:
                 logger.warning("Invalid meme response; retrying with strict JSON instructions: %s", exc)
                 messages.append(HumanMessage(content=(
-                    "Your previous response was invalid. Return only one JSON object "
-                    "matching the schema exactly; do not return a number, prose, or markdown."
+                    "Return one valid JSON object only. Use a template_id from the listed catalog, "
+                    "or set mode to ai_custom and template_id to null. Keep captions short."
                 )))
                 continue
             logger.exception("Meme concept generation failed after retry: %s", exc)

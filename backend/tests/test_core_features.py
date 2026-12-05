@@ -15,11 +15,13 @@ fastembed_stub.TextEmbedding = object
 sys.modules.setdefault("fastembed", fastembed_stub)
 
 from agents import graph as graph_module
+from agents import meme_agent
 from db import vector_store
 from db.models import ContentCategory
 from mcp_servers import base_utils, reddit_publisher
 from services import tldr_service
-from services.meme_service import render_template_meme
+from services.meme_catalog import MEME_TEMPLATE_IDS
+from services.meme_service import render_builtin_meme, render_template_meme
 from services.post_processor import post_process_linkedin_text
 
 
@@ -144,6 +146,29 @@ class EmbeddingUtilityTests(unittest.TestCase):
 
 
 class MemeRenderingTests(unittest.TestCase):
+    def test_catalog_contains_twenty_unique_templates(self):
+        self.assertEqual(len(MEME_TEMPLATE_IDS), 20)
+        self.assertEqual(len(set(MEME_TEMPLATE_IDS)), 20)
+
+    def test_every_builtin_template_renders_a_distinct_social_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image_signatures = set()
+            for template_id in MEME_TEMPLATE_IDS:
+                output_path = Path(directory) / f"{template_id}.png"
+                rendered = render_builtin_meme(
+                    str(output_path), template_id, "AI DEMO LOOKS GREAT", "PRODUCTION HAS OTHER PLANS"
+                )
+                with Image.open(rendered) as image:
+                    self.assertEqual(image.size, (1080, 1080))
+                    self.assertEqual(image.format, "PNG")
+                    image_signatures.add(image.convert("RGB").resize((32, 32)).tobytes())
+            self.assertEqual(len(image_signatures), 20)
+
+    def test_builtin_renderer_rejects_unknown_template_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "Unknown meme template"):
+                render_builtin_meme(str(Path(directory) / "invalid.png"), "invalid", "TOP", "BOTTOM")
+
     def test_renders_captioned_template_png(self):
         with tempfile.TemporaryDirectory() as directory:
             template_path = Path(directory) / "template.png"
@@ -284,6 +309,84 @@ class TldrServiceTests(unittest.IsolatedAsyncioTestCase):
         db.commit.assert_called_once()
         db.refresh.assert_called_once_with(result)
         embed.assert_called_once_with("summary text")
+
+
+class MemeConceptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_model_template_retries_then_uses_valid_local_fallback(self):
+        llm = SimpleNamespace(
+            ainvoke=AsyncMock(
+                side_effect=[
+                    SimpleNamespace(content='{"mode":"template","template_id":"missing","top_text":"x","bottom_text":"y","linkedin_caption":"z"}'),
+                    SimpleNamespace(content='not json'),
+                ]
+            )
+        )
+        with patch.object(meme_agent, "get_llm_factory", return_value=llm):
+            result = await meme_agent.generate_meme_concept("A source summary", "tech_meme")
+        self.assertEqual(result["template_id"], "two_buttons")
+        self.assertIn(result["template_id"], MEME_TEMPLATE_IDS)
+        self.assertEqual(llm.ainvoke.await_count, 2)
+
+    async def test_empty_source_summary_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "must not be empty"):
+            await meme_agent.generate_meme_concept("  ", "tech_meme")
+
+
+class MemeWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    def test_missing_database_template_uses_requested_builtin_template(self):
+        fake_query = SimpleNamespace(filter_by=MagicMock(return_value=SimpleNamespace(first=MagicMock(return_value=None))))
+        fake_db = MagicMock()
+        fake_db.__enter__.return_value = fake_db
+        fake_db.__exit__.return_value = False
+        fake_db.query.return_value = fake_query
+        with (
+            patch.object(graph_module, "SessionLocal", return_value=fake_db),
+            patch.object(graph_module, "render_builtin_meme") as builtin,
+        ):
+            graph_module._render_local_template_sync(
+                "merge_conflict", "memes/out.png", "MY BRANCH", "MAIN BRANCH"
+            )
+        builtin.assert_called_once_with("memes/out.png", "merge_conflict", "MY BRANCH", "MAIN BRANCH")
+
+    async def test_generation_selects_rotated_id_and_returns_meme_metadata(self):
+        state = {
+            "thread_id": "thread-1",
+            "category": "tech_meme",
+            "source_tldr": "source facts",
+            "draft_text": "initial draft",
+        }
+        concept = {
+            "mode": "template",
+            "template_id": "drake_hotline",
+            "top_text": "OLD WAY",
+            "bottom_text": "NEW WAY",
+            "linkedin_caption": "A better caption",
+        }
+        with (
+            patch.object(graph_module, "generate_meme_concept", new=AsyncMock(return_value=concept)),
+            patch.object(graph_module.redis_cache, "next_meme_template_id", new=AsyncMock(return_value="merge_conflict")) as rotate,
+            patch.object(graph_module.asyncio, "to_thread", new=AsyncMock(return_value=None)) as render,
+            patch.object(graph_module, "post_process_linkedin_text", side_effect=lambda value: value),
+        ):
+            result = await graph_module.generate_meme_node(state)
+        rotate.assert_awaited_once_with(MEME_TEMPLATE_IDS)
+        self.assertEqual(result["meme_template_id"], "merge_conflict")
+        self.assertEqual(result["draft_text"], "A better caption")
+        self.assertEqual(render.await_args.args[0], graph_module._render_local_template_sync)
+        self.assertEqual(render.await_args.args[1:4], ("merge_conflict", result["meme_local_path"], "OLD WAY"))
+
+
+class MemeRotationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rotation_uses_each_template_once_then_cycles(self):
+        from cache.redis_client import RedisCacheManager
+
+        cache = object.__new__(RedisCacheManager)
+        cache.client = SimpleNamespace(incr=AsyncMock(side_effect=range(1, 42)))
+        selections = [await cache.next_meme_template_id(MEME_TEMPLATE_IDS) for _ in range(41)]
+        self.assertEqual(selections[:20], list(MEME_TEMPLATE_IDS))
+        self.assertEqual(selections[20:40], list(MEME_TEMPLATE_IDS))
+        self.assertEqual(selections[40], MEME_TEMPLATE_IDS[0])
+        self.assertEqual(cache.client.incr.await_count, 41)
 
 
 class RedditPublisherValidationTests(unittest.IsolatedAsyncioTestCase):

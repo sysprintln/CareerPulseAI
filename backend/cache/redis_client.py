@@ -20,6 +20,7 @@ class RedisCacheManager:
     PENDING_THREADS_SET_KEY = "threads:pending_set"
     PENDING_THREAD_TTL_SECONDS = 86400 * 7  # 7 days
     AUTO_PILOT_SETTING_KEY = "settings:auto_pilot_enabled"
+    MEME_TEMPLATE_ROTATION_KEY = "meme:template_rotation"
 
     def __init__(self, redis_url: str = settings.REDIS_URL) -> None:
         logger.info("Initializing Redis cache manager")
@@ -202,6 +203,12 @@ class RedisCacheManager:
             logger.exception("Failed to evict pending workflow | thread_id=%s", thread_id)
             raise
 
+    async def next_meme_template_id(self, template_ids: tuple[str, ...]) -> str:
+        """Atomically rotate through IDs, using each once before repeating."""
+        if not template_ids:
+            raise ValueError("At least one meme template is required.")
+        sequence = int(await self.client.incr(self.MEME_TEMPLATE_ROTATION_KEY))
+        return template_ids[(sequence - 1) % len(template_ids)]
     async def get_auto_pilot_enabled(self) -> bool:
         """Read persistent auto-pilot setting; absent setting defaults to manual mode."""
         value = await self.client.get(self.AUTO_PILOT_SETTING_KEY)

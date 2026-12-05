@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import Command, interrupt
-from PIL import Image, ImageDraw, ImageFont
+
 from pydantic import BaseModel, Field
 
 from agents.llm_wrapper import get_llm_factory
@@ -26,8 +26,8 @@ from mcp_servers.linkedin_mcp import publish_linkedin_post
 from mcp_servers.news_mcp import fetch_latest_ai_news, search_topic_news
 from mcp_servers.scams_mcp import fetch_ai_scams
 from services.meme_editor import revise_meme_captions
-from services.meme_service import render_template_meme
-from services.pollinations_service import generate_pollinations_meme
+from services.meme_service import render_builtin_meme, render_template_meme
+from services.meme_catalog import MEME_TEMPLATE_IDS
 from services.post_processor import post_process_linkedin_text
 from services.tldr_service import generate_tldr_and_check_db
 
@@ -151,118 +151,48 @@ def _render_local_template_sync(
     top_text: str,
     bottom_text: str,
 ) -> None:
+    """Render the selected DB template when available, otherwise its built-in layout."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-
     with SessionLocal() as db:
-        tpl = db.query(MemeTemplate).filter_by(id=template_id).first() or db.query(MemeTemplate).first()
+        template = db.query(MemeTemplate).filter_by(id=template_id).first()
 
-    if tpl is not None and os.path.isfile(tpl.file_path):
-        template_path = tpl.file_path
-        box_coordinates = tpl.box_coordinates_json
-    else:
-        # Use the bundled Drake image when the database is not seeded or its
-        # registered template path is unavailable in the deployment volume.
-        template_path = os.path.realpath(
-            os.path.join(os.path.dirname(__file__), "..", "assets", "memes", "templates", "drake.jpg")
-        )
-        if not os.path.isfile(template_path):
-            raise FileNotFoundError(
-                "No registered meme template and bundled fallback is missing: "
-                f"{template_path}"
+    if template is not None and os.path.isfile(template.file_path):
+        try:
+            render_template_meme(
+                template_path=template.file_path,
+                output_path=output_path,
+                box_coords=template.box_coordinates_json,
+                texts=[top_text, bottom_text],
             )
-        box_coordinates = [
-            {"label": "top", "x": 350, "y": 40, "w": 320, "h": 240},
-            {"label": "bottom", "x": 350, "y": 340, "w": 320, "h": 240},
-        ]
-        logger.warning(
-            "No usable database meme template; using bundled fallback | template_path=%s",
-            template_path,
-        )
+            return
+        except Exception:
+            logger.exception("Database meme template failed; using built-in layout | template_id=%s", template_id)
 
-    try:
-        render_template_meme(
-            template_path=template_path,
-            output_path=output_path,
-            box_coords=box_coordinates,
-            texts=[top_text, bottom_text],
-        )
-    except Exception:
-        logger.exception("Template rendering failed; creating a local caption-card meme.")
-        image = Image.new("RGB", (800, 800), color=(24, 31, 43))
-        draw = ImageDraw.Draw(image)
-        font = ImageFont.load_default(size=36)
-        small_font = ImageFont.load_default(size=24)
-        draw.rounded_rectangle((40, 40, 760, 760), radius=32, fill=(37, 49, 66))
-        draw.rectangle((40, 40, 760, 130), fill=(16, 185, 129))
-        draw.text((70, 68), "TECH MEME", font=small_font, fill=(10, 25, 22))
-
-        def draw_caption(text: str, top: int, bottom: int) -> None:
-            words = (text or "").strip().split()
-            lines: list[str] = []
-            current = ""
-            for word in words:
-                candidate = f"{current} {word}".strip()
-                if draw.textbbox((0, 0), candidate, font=font)[2] <= 640:
-                    current = candidate
-                else:
-                    if current:
-                        lines.append(current)
-                    current = word
-            if current:
-                lines.append(current)
-            line_height = 48
-            lines = lines[:max(1, (bottom - top) // line_height)]
-            y = top + max(0, (bottom - top - len(lines) * line_height) // 2)
-            for line in lines:
-                width = draw.textbbox((0, 0), line, font=font)[2]
-                draw.text(((800 - width) // 2, y), line, font=font, fill="white")
-                y += line_height
-
-        draw_caption(top_text, 170, 390)
-        draw.line((100, 410, 700, 410), fill=(16, 185, 129), width=4)
-        draw_caption(bottom_text, 430, 650)
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        image.save(output_path, format="PNG")
-        logger.info("Saved local caption-card meme to %s", output_path)
+    render_builtin_meme(output_path, template_id, top_text, bottom_text)
 
 
 async def generate_meme_node(state: PostState) -> dict[str, Any]:
     concept = await generate_meme_concept(state["source_tldr"], state["category"])
+    requested_template_id = concept.get("template_id") or "two_buttons"
+    template_id = await redis_cache.next_meme_template_id(MEME_TEMPLATE_IDS)
+    if requested_template_id != template_id:
+        logger.info(
+            "Rotated meme template | requested=%s selected=%s",
+            requested_template_id,
+            template_id,
+        )
 
-    mode = concept.get("mode", "template")
-    template_id = concept.get("template_id", "drake_hotline")
-    top_text = concept.get("top_text", "WRITING BOILERPLATE CODE")
-    bottom_text = concept.get("bottom_text", "BUILDING LANGGRAPH AGENTS")
-
+    top_text = concept.get("top_text", "SHIP THE AI DEMO")
+    bottom_text = concept.get("bottom_text", "ADD TESTS, LOGGING, AND A ROLLBACK")
     output_filename = f"meme_{state['thread_id']}_{uuid.uuid4().hex[:6]}.png"
     output_path = f"assets/memes/generated/{output_filename}"
-
-    try:
-        if mode == "ai_custom" and concept.get("ai_image_prompt"):
-            await generate_pollinations_meme(
-                prompt=concept["ai_image_prompt"],
-                header_text=f"{top_text} — {bottom_text}",
-                output_path=output_path,
-            )
-        else:
-            await asyncio.to_thread(
-                _render_local_template_sync,
-                template_id,
-                output_path,
-                top_text,
-                bottom_text,
-            )
-    except Exception:
-        logger.exception(
-            "Meme image generation failed; rendering the bundled local template instead."
-        )
-        await asyncio.to_thread(
-            _render_local_template_sync,
-            "drake_hotline",
-            output_path,
-            top_text,
-            bottom_text,
-        )
+    await asyncio.to_thread(
+        _render_local_template_sync,
+        template_id,
+        output_path,
+        top_text,
+        bottom_text,
+    )
 
     updated_draft = state["draft_text"]
     if state["category"] == "tech_meme" and concept.get("linkedin_caption"):
@@ -270,7 +200,7 @@ async def generate_meme_node(state: PostState) -> dict[str, Any]:
 
     return {
         "draft_text": updated_draft,
-        "meme_mode": mode,
+        "meme_mode": "template",
         "meme_template_id": template_id,
         "meme_top_text": top_text,
         "meme_bottom_text": bottom_text,
@@ -278,9 +208,6 @@ async def generate_meme_node(state: PostState) -> dict[str, Any]:
         "meme_web_url": f"/static/memes/generated/{output_filename}",
     }
 
-
-# ------------------------------------------------------------------
-# 5. Human Review Interrupt + Redis Write-Through Cache
 # ------------------------------------------------------------------
 def _upsert_pending_post_sync(state: PostState) -> None:
     with SessionLocal() as db:
