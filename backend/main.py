@@ -515,8 +515,14 @@ async def trigger_new_draft(req: TriggerRequest):
         await graph.ainvoke(initial_state, config=config)
         pending = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
     except ValueError as exc:
-        logger.info("No fresh source available | category=%s | %s", req.category, exc)
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if str(exc).startswith("No fresh source available for category"):
+            logger.info("No fresh source available | category=%s | %s", req.category, exc)
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        logger.exception(
+            "Draft workflow failed due to invalid configuration | thread_id=%s",
+            thread_id,
+        )
+        raise HTTPException(status_code=503, detail="Unable to create draft") from exc
     except Exception as exc:
         logger.exception("Draft workflow failed | thread_id=%s", thread_id)
         raise HTTPException(status_code=503, detail="Unable to create draft") from exc

@@ -16,8 +16,9 @@ logger = logging.getLogger("Vector_Store")
 @lru_cache(maxsize=1)
 def get_embedding_model() -> TextEmbedding:
     """Load and cache a local ONNX embedding model without a hosted API call."""
-    if not settings.EMBEDDING_MODEL or not settings.EMBEDDING_MODEL.strip():
-        raise ValueError("settings.EMBEDDING_MODEL must be configured.")
+    # Intentionally ignore EMBEDDING_MODEL from environment: existing deployments may
+    # still set the former Gemini model name, which FastEmbed cannot resolve.
+    local_model_name = "sentence-transformers/all-MiniLM-L6-v2"
 
     if settings.EMBEDDING_DIM != 384:
         raise ValueError(
@@ -27,11 +28,11 @@ def get_embedding_model() -> TextEmbedding:
 
     logger.info(
         "Loading local ONNX embedding model (%s, dim=%d); first use may download model files.",
-        settings.EMBEDDING_MODEL,
+        local_model_name,
         settings.EMBEDDING_DIM,
     )
-    model = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
-    logger.info("Local ONNX embedding model loaded successfully | model=%s", settings.EMBEDDING_MODEL)
+    model = TextEmbedding(model_name=local_model_name)
+    logger.info("Local ONNX embedding model loaded successfully | model=%s", local_model_name)
     return model
 
 
