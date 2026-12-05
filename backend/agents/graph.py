@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import Command, interrupt
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
 from agents.llm_wrapper import get_llm_factory
@@ -156,17 +156,74 @@ def _render_local_template_sync(
     with SessionLocal() as db:
         tpl = db.query(MemeTemplate).filter_by(id=template_id).first() or db.query(MemeTemplate).first()
 
-        if tpl is None:
-            raise FileNotFoundError("No meme templates are registered.")
-        if not os.path.isfile(tpl.file_path):
-            raise FileNotFoundError(f"Meme template image is missing: {tpl.file_path}")
+    if tpl is not None and os.path.isfile(tpl.file_path):
+        template_path = tpl.file_path
+        box_coordinates = tpl.box_coordinates_json
+    else:
+        # Use the bundled Drake image when the database is not seeded or its
+        # registered template path is unavailable in the deployment volume.
+        template_path = os.path.realpath(
+            os.path.join(os.path.dirname(__file__), "..", "assets", "memes", "templates", "drake.jpg")
+        )
+        if not os.path.isfile(template_path):
+            raise FileNotFoundError(
+                "No registered meme template and bundled fallback is missing: "
+                f"{template_path}"
+            )
+        box_coordinates = [
+            {"label": "top", "x": 350, "y": 40, "w": 320, "h": 240},
+            {"label": "bottom", "x": 350, "y": 340, "w": 320, "h": 240},
+        ]
+        logger.warning(
+            "No usable database meme template; using bundled fallback | template_path=%s",
+            template_path,
+        )
 
+    try:
         render_template_meme(
-            template_path=tpl.file_path,
+            template_path=template_path,
             output_path=output_path,
-            box_coords=tpl.box_coordinates_json,
+            box_coords=box_coordinates,
             texts=[top_text, bottom_text],
         )
+    except Exception:
+        logger.exception("Template rendering failed; creating a local caption-card meme.")
+        image = Image.new("RGB", (800, 800), color=(24, 31, 43))
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.load_default(size=36)
+        small_font = ImageFont.load_default(size=24)
+        draw.rounded_rectangle((40, 40, 760, 760), radius=32, fill=(37, 49, 66))
+        draw.rectangle((40, 40, 760, 130), fill=(16, 185, 129))
+        draw.text((70, 68), "TECH MEME", font=small_font, fill=(10, 25, 22))
+
+        def draw_caption(text: str, top: int, bottom: int) -> None:
+            words = (text or "").strip().split()
+            lines: list[str] = []
+            current = ""
+            for word in words:
+                candidate = f"{current} {word}".strip()
+                if draw.textbbox((0, 0), candidate, font=font)[2] <= 640:
+                    current = candidate
+                else:
+                    if current:
+                        lines.append(current)
+                    current = word
+            if current:
+                lines.append(current)
+            line_height = 48
+            lines = lines[:max(1, (bottom - top) // line_height)]
+            y = top + max(0, (bottom - top - len(lines) * line_height) // 2)
+            for line in lines:
+                width = draw.textbbox((0, 0), line, font=font)[2]
+                draw.text(((800 - width) // 2, y), line, font=font, fill="white")
+                y += line_height
+
+        draw_caption(top_text, 170, 390)
+        draw.line((100, 410, 700, 410), fill=(16, 185, 129), width=4)
+        draw_caption(bottom_text, 430, 650)
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        image.save(output_path, format="PNG")
+        logger.info("Saved local caption-card meme to %s", output_path)
 
 
 async def generate_meme_node(state: PostState) -> dict[str, Any]:
@@ -196,16 +253,15 @@ async def generate_meme_node(state: PostState) -> dict[str, Any]:
                 bottom_text,
             )
     except Exception:
-        logger.exception("Template meme failed; trying generated-image fallback.")
-        fallback_prompt = (
-            f"Create a humorous, polished technology meme illustration about {state.get('source_title', state['source_tldr'])}. "
-            f"Visual concept: {concept.get('ai_image_prompt') or 'a relatable tech workplace or developer scenario'}. "
-            "Do not include any text, letters, captions, logos, watermarks, blank panels, or empty boxes in the image."
+        logger.exception(
+            "Meme image generation failed; rendering the bundled local template instead."
         )
-        await generate_pollinations_meme(
-            prompt=fallback_prompt,
-            header_text=f"{top_text} — {bottom_text}",
-            output_path=output_path,
+        await asyncio.to_thread(
+            _render_local_template_sync,
+            "drake_hotline",
+            output_path,
+            top_text,
+            bottom_text,
         )
 
     updated_draft = state["draft_text"]
