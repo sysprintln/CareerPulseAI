@@ -6,11 +6,7 @@ import LinkedInPreview from "./components/LinkedInPreview";
 import FeedbackChat from "./components/FeedbackChat";
 import MemeTemplateEditor from "./components/MemeTemplateEditor";
 import PublishedPosts from "./components/PublishedPosts";
-
-const API_BASE =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE) ||
-  (typeof process !== "undefined" && process.env?.REACT_APP_API_BASE) ||
-  "http://localhost:8000";
+import { API_BASE } from "./api";
 
 axios.defaults.withCredentials = true;
 

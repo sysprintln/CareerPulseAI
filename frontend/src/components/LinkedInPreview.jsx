@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
+import { API_BASE } from "../api";
 import {
   Globe,
   ThumbsUp,
@@ -11,11 +12,6 @@ import {
   Check,
   Copy,
 } from "lucide-react";
-
-const API_BASE =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE) ||
-  (typeof process !== "undefined" && process.env?.REACT_APP_API_BASE) ||
-  "http://localhost:8000";
 
 const HOOK_FOLD_LIMIT = 210;
 const LINKEDIN_MAX_CHARS = 3000;

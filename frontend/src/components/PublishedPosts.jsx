@@ -1,11 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
+import { API_BASE } from "../api";
 import { ExternalLink, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-
-const API_BASE =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE) ||
-  (typeof process !== "undefined" && process.env?.REACT_APP_API_BASE) ||
-  "http://localhost:8000";
 
 const FILTERS = [
   { id: "all", label: "All platforms" },

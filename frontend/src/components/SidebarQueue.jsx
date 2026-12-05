@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import axios from "axios";
+import { API_BASE } from "../api";
 import {
   Newspaper,
   Briefcase,
@@ -107,7 +108,7 @@ export default function SidebarQueue({
     }));
 
     try {
-      const res = await axios.delete(`${(import.meta.env?.VITE_API_BASE || "http://localhost:8000")}/api/workflows/${threadId}`);
+      const res = await axios.delete(`${API_BASE}/api/workflows/${threadId}`);
 
       if (activeDraft?.thread_id === threadId && typeof setActiveDraft === "function") {
         setActiveDraft(null);

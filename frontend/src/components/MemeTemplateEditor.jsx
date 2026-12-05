@@ -1,11 +1,7 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
+import { API_BASE } from "../api";
 import { X, Save, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
-
-const API_BASE =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE) ||
-  (typeof process !== "undefined" && process.env?.REACT_APP_API_BASE) ||
-  "http://localhost:8000";
 
 const COORD_FIELDS = [
   { key: "x", label: "X (px)" },
