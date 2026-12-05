@@ -3,7 +3,7 @@ import math
 from functools import lru_cache
 from typing import List
 
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from fastembed import TextEmbedding
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,28 @@ from config import settings
 from db.models import ContentCategory
 
 logger = logging.getLogger("Vector_Store")
+
+
+@lru_cache(maxsize=1)
+def get_embedding_model() -> TextEmbedding:
+    """Load and cache a local ONNX embedding model without a hosted API call."""
+    if not settings.EMBEDDING_MODEL or not settings.EMBEDDING_MODEL.strip():
+        raise ValueError("settings.EMBEDDING_MODEL must be configured.")
+
+    if settings.EMBEDDING_DIM != 384:
+        raise ValueError(
+            "all-MiniLM-L6-v2 returns 384-dimensional vectors; "
+            f"EMBEDDING_DIM is {settings.EMBEDDING_DIM}."
+        )
+
+    logger.info(
+        "Loading local ONNX embedding model (%s, dim=%d); first use may download model files.",
+        settings.EMBEDDING_MODEL,
+        settings.EMBEDDING_DIM,
+    )
+    model = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
+    logger.info("Local ONNX embedding model loaded successfully | model=%s", settings.EMBEDDING_MODEL)
+    return model
 
 
 def _normalize_l2(vector: List[float]) -> List[float]:
@@ -21,34 +43,14 @@ def _normalize_l2(vector: List[float]) -> List[float]:
     return [x / norm for x in vector]
 
 
-@lru_cache(maxsize=1)
-def get_embedding_model() -> GoogleGenerativeAIEmbeddings:
-    """Lazy-loads and caches the Gemini embedding client using app settings."""
-    if not settings.EMBEDDING_MODEL or not settings.EMBEDDING_MODEL.strip():
-        raise ValueError("settings.EMBEDDING_MODEL must be configured.")
-
-    if settings.EMBEDDING_DIM <= 0:
-        raise ValueError(f"settings.EMBEDDING_DIM must be greater than 0, got {settings.EMBEDDING_DIM}")
-
-    logger.info(
-        "Initializing Gemini embedding model (%s, dim=%d)...",
-        settings.EMBEDDING_MODEL,
-        settings.EMBEDDING_DIM,
-    )
-    model = GoogleGenerativeAIEmbeddings(
-        model=settings.EMBEDDING_MODEL,
-        google_api_key=settings.GOOGLE_API_KEY,
-    )
-    logger.info("Gemini embedding model initialized successfully.")
-    return model
-
-
 def get_embedding(text_to_embed: str) -> List[float]:
-    """Generates a normalized dense vector for the input text via Gemini Embeddings."""
-    raw_vector = get_embedding_model().embed_query(
-        text_to_embed,
-        output_dimensionality=settings.EMBEDDING_DIM,
-    )
+    """Generate a normalized 384-dimensional vector using the local ONNX model."""
+    raw_vector = next(get_embedding_model().embed([text_to_embed])).tolist()
+    if len(raw_vector) != settings.EMBEDDING_DIM:
+        raise ValueError(
+            f"Embedding model returned {len(raw_vector)} dimensions; "
+            f"expected {settings.EMBEDDING_DIM}."
+        )
     return _normalize_l2(raw_vector)
 
 
