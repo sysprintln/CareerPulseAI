@@ -259,7 +259,7 @@ async def google_callback(request: Request, code: str, state: str):
             session_id,
             httponly=True,
             secure=settings.AUTH_COOKIE_SECURE,
-            samesite="lax",
+            samesite="none" if settings.AUTH_COOKIE_SECURE else "lax",
             max_age=GOOGLE_SESSION_TTL_SECONDS,
             path="/",
         )
