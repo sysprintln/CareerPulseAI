@@ -66,15 +66,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Allow local React dev server origins to call the API
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 # Serve generated memes and static templates directly in the browser
 app.mount("/static/memes", StaticFiles(directory="assets/memes"), name="static_memes")
 
@@ -882,3 +873,18 @@ async def save_meme_template_coordinates(
         "message": f"Saved coordinates for template '{tpl.name}'",
         "template_id": tpl.id,
     }
+
+# Wrap the completed app so CORS headers are present even on early 401/503 responses.
+app = CORSMiddleware(
+    app,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://career-pulse-ai-pied.vercel.app",
+        settings.FRONTEND_URL.rstrip("/"),
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
