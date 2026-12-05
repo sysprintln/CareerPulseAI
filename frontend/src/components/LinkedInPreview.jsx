@@ -11,6 +11,9 @@ import {
   RotateCcw,
   Check,
   Copy,
+  Hash,
+  Plus,
+  X,
 } from "lucide-react";
 
 const HOOK_FOLD_LIMIT = 210;
@@ -21,6 +24,7 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText,
   const [copied, setCopied] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [hashtagInput, setHashtagInput] = useState("");
 
   // Sync manualText only when switching to a different draft or revision
   useEffect(() => {
@@ -39,6 +43,36 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText,
   }
 
   const isModified = manualText !== (draft.draft_text || "");
+  const hashtags = [...new Set(manualText.match(/#[\p{L}\p{N}_]+/gu) || [])];
+  const hashtagContext = `${manualText} ${draft.source_title || ""} ${draft.category || ""}`.toLowerCase();
+  const hashtagSuggestions = [
+    ["#ArtificialIntelligence", /\b(ai|artificial intelligence|llm|machine learning|gpt|claude|gemini)\b/],
+    ["#TechNews", /\b(news|launch|release|update|technology|tech)\b/],
+    ["#Crypto", /\b(crypto|cryptocurrency|blockchain|bitcoin|ethereum|web3)\b/],
+    ["#Bitcoin", /\b(bitcoin|btc)\b/],
+    ["#Startups", /\b(startup|founder|funding|venture capital)\b/],
+    ["#Cybersecurity", /\b(security|cybersecurity|privacy|hacked|breach)\b/],
+    ["#Innovation", /\b(innovation|future|research|breakthrough)\b/],
+    ["#SoftwareEngineering", /\b(developer|software|engineer|coding|programming)\b/],
+  ].filter(([tag, pattern]) => pattern.test(hashtagContext) && !hashtags.some((current) => current.toLowerCase() === tag.toLowerCase())).map(([tag]) => tag).slice(0, 5);
+
+  const addHashtag = (rawValue) => {
+    const normalized = rawValue.trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
+    if (!normalized) return;
+    const tag = `#${normalized}`;
+    if (hashtags.some((current) => current.toLowerCase() === tag.toLowerCase())) {
+      setHashtagInput("");
+      return;
+    }
+    setManualText(`${manualText.trimEnd()}${manualText.trim() ? "\n\n" : ""}${tag}`);
+    setHashtagInput("");
+  };
+
+  const removeHashtag = (tag) => {
+    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const updated = manualText.replace(new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, "gi"), "$1").replace(/\n{3,}/g, "\n\n").trim();
+    setManualText(updated);
+  };
   const hasBoldMarkers = manualText.includes("**");
   const isTruncated = manualText.length > HOOK_FOLD_LIMIT;
   const hookPreview = manualText.slice(0, HOOK_FOLD_LIMIT);
@@ -228,6 +262,26 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText,
                 Job details &amp; source credit
               </a>
             )}
+
+            <section aria-label="Edit post hashtags" className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <h4 className="mb-2 flex items-center gap-1 text-xs font-semibold text-slate-700"><Hash size={13} /> Hashtags</h4>
+              <div className="flex flex-wrap gap-1.5">
+                {hashtags.length ? hashtags.map((tag) => (
+                  <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-1 text-xs text-blue-800">
+                    {tag}
+                    <button type="button" onClick={() => removeHashtag(tag)} aria-label={`Remove ${tag}`} className="rounded-full hover:text-red-700"><X size={12} /></button>
+                  </span>
+                )) : <span className="text-xs text-slate-500">No hashtags yet.</span>}
+              </div>
+              <form onSubmit={(event) => { event.preventDefault(); addHashtag(hashtagInput); }} className="mt-2 flex gap-2">
+                <input value={hashtagInput} onChange={(event) => setHashtagInput(event.target.value)} maxLength={50} aria-label="Add a hashtag" placeholder="Add a hashtag, e.g. AI or #Crypto" className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none" />
+                <button type="submit" disabled={!hashtagInput.trim()} className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"><Plus size={13} /> Add</button>
+              </form>
+              {hashtagSuggestions.length > 0 && <div className="mt-2">
+                <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-slate-500">Suggestions based on this post</p>
+                <div className="flex flex-wrap gap-1.5">{hashtagSuggestions.map((tag) => <button key={tag} type="button" onClick={() => addHashtag(tag)} className="rounded-full border border-blue-200 px-2.5 py-1 text-[11px] text-blue-700 hover:bg-blue-100">{tag}</button>)}</div>
+              </div>}
+            </section>
 
             {/* Mobile Hook Fold Preview */}
             <div className="mt-3 p-2.5 bg-amber-50 border border-amber-200/80 rounded-lg text-[11px] text-amber-900 leading-normal">
