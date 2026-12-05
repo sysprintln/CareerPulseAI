@@ -37,6 +37,7 @@ export default function SidebarQueue({
 }) {
   // Category Muting State
   const [mutedCategories, setMutedCategories] = useState(() => new Set());
+  const [topic, setTopic] = useState("");
 
   // Delete Modal State
   const [deleteModal, setDeleteModal] = useState({
@@ -200,12 +201,25 @@ export default function SidebarQueue({
         })}
       </div>
 
+      {/* Topic focus for user-requested source search */}
+      <div className="border-b border-slate-800 p-3">
+        <label htmlFor="draft-topic" className="mb-1.5 block text-[11px] font-medium text-slate-400">Optional topic focus</label>
+        <input
+          id="draft-topic"
+          value={topic}
+          onChange={(event) => setTopic(event.target.value)}
+          maxLength={160}
+          placeholder="e.g. crypto, Bitcoin, AI agents"
+          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+        />
+      </div>
+
       {/* Generate New Draft Trigger */}
       <div className="p-3 border-b border-slate-800">
         <button
           type="button"
           disabled={isGenerating}
-          onClick={() => onTriggerNew(targetCategory)}
+          onClick={() => onTriggerNew(targetCategory, topic)}
           className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
         >
           {isGenerating ? (

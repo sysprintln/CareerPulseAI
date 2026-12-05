@@ -11,6 +11,7 @@ class PostState(TypedDict):
     # Core metadata & source content
     thread_id: str
     category: PostCategory
+    topic: str | None
     source_title: str
     source_url: str
     published_at: str

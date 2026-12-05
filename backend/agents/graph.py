@@ -22,7 +22,7 @@ from db.vector_store import get_embedding, get_style_examples
 from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.base_utils import normalize_source_url
 from mcp_servers.linkedin_mcp import publish_linkedin_post
-from mcp_servers.news_mcp import fetch_latest_ai_news
+from mcp_servers.news_mcp import fetch_latest_ai_news, search_topic_news
 from mcp_servers.scams_mcp import fetch_ai_scams
 from services.meme_editor import revise_meme_captions
 from services.meme_service import render_template_meme
@@ -49,12 +49,21 @@ class RevisionPlan(BaseModel):
 async def ingest_and_tldr_node(state: PostState) -> dict[str, Any]:
     category = state["category"]
 
-    if category in ("ai_news", "tech_meme"):
+    topic = (state.get("topic") or "").strip()
+    if topic and category in ("ai_news", "tech_meme"):
+        items = await search_topic_news(topic, max_items=10)
+    elif category in ("ai_news", "tech_meme"):
         items = await fetch_latest_ai_news(force_refresh=True, max_items=10)
     elif category == "ai_jobs":
         items = await fetch_ai_jobs(force_refresh=True, max_items=10)
+        if topic:
+            terms = [term.lower() for term in topic.split() if len(term) > 2]
+            items = [item for item in items if any(term in (item.get("title", "") + " " + item.get("summary", "")).lower() for term in terms)]
     else:
         items = await fetch_ai_scams(force_refresh=True, max_items=10)
+        if topic:
+            terms = [term.lower() for term in topic.split() if len(term) > 2]
+            items = [item for item in items if any(term in (item.get("title", "") + " " + item.get("summary", "")).lower() for term in terms)]
 
     chosen = None
     for candidate in items:
@@ -115,6 +124,8 @@ async def draft_post_node(state: PostState) -> dict[str, Any]:
 
         Dense TL;DR Facts:
         {state['source_tldr']}
+
+        User Topic Focus: {state.get('topic') or 'Use the source topic naturally.'}
 
         Reference Viral Style Examples:
         {style_context}

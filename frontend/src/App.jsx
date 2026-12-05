@@ -6,6 +6,7 @@ import LinkedInPreview from "./components/LinkedInPreview";
 import FeedbackChat from "./components/FeedbackChat";
 import MemeTemplateEditor from "./components/MemeTemplateEditor";
 import PublishedPosts from "./components/PublishedPosts";
+import TrendingPosts from "./components/TrendingPosts";
 import { API_BASE } from "./api";
 
 axios.defaults.withCredentials = true;
@@ -188,12 +189,13 @@ export default function App() {
     );
   };
 
-  const handleTriggerNew = async (category) => {
+  const handleTriggerNew = async (category, topic = "") => {
     if (isGenerating || isActionBusy) return;
     setIsGenerating(true);
     try {
       const res = await axios.post(`${API_BASE}/api/workflows/trigger`, {
         category,
+        topic: topic.trim() || null,
       });
       await fetchPending();
       if (res.data.draft) {
@@ -518,9 +520,10 @@ export default function App() {
       <aside className="flex h-screen w-16 shrink-0 flex-col items-center gap-2 border-r border-slate-800 bg-slate-900 py-4">
         <button type="button" onClick={() => setActiveTab("drafts")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "drafts" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Drafts</button>
         <button type="button" onClick={() => setActiveTab("published")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "published" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Published</button>
+        <button type="button" onClick={() => setActiveTab("trending")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "trending" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Trending</button>
       </aside>
 
-      {activeTab === "published" ? <PublishedPosts /> : <>
+      {activeTab === "published" ? <PublishedPosts /> : activeTab === "trending" ? <TrendingPosts onGenerate={handleTriggerNew} isGenerating={isGenerating} /> : <>
       <SidebarQueue
         drafts={drafts}
         selectedCategory={selectedCategory}

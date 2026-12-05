@@ -1,6 +1,7 @@
 import asyncio
 import re
 from typing import Any
+from urllib.parse import urlencode
 import feedparser
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -38,6 +39,38 @@ _AI_KEYWORD_RE = re.compile(
 )
 
 news_mcp = FastMCP("AI_News_MCP_Server")
+
+async def search_topic_news(topic: str, max_items: int = 12) -> list[dict[str, Any]]:
+    """Search current news for a user-provided topic through Google News RSS."""
+    query = topic.strip()
+    if not query or max_items <= 0:
+        return []
+    feed_url = "https://news.google.com/rss/search?" + urlencode(
+        {"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+    )
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        try:
+            response = await client.get(feed_url)
+            response.raise_for_status()
+            parsed = feedparser.parse(response.text)
+        except Exception:
+            return []
+    items = []
+    for entry in parsed.entries[:max_items]:
+        title = (entry.get("title") or "").strip()
+        url = (entry.get("link") or "").strip()
+        if not title or not url:
+            continue
+        items.append({
+            "source": "Google News",
+            "title": title,
+            "url": url,
+            "summary": clean_html_to_text(entry.get("summary") or entry.get("description") or ""),
+            "published_at": normalize_published_at(entry.get("published_parsed") or entry.get("updated_parsed") or entry.get("published") or entry.get("updated")),
+            "category": "ai_news",
+            "topic": query,
+        })
+    return items
 
 
 async def _fetch_rss_feed(

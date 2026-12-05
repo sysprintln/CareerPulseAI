@@ -29,7 +29,7 @@ from config import ENV_PATH, settings
 from db.models import ContentCategory, MemeTemplate, Post, PostStatus, SessionLocal, get_db, init_db
 from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import get_linkedin_credentials, save_linkedin_credentials
-from mcp_servers.news_mcp import fetch_latest_ai_news
+from mcp_servers.news_mcp import fetch_latest_ai_news, search_topic_news
 from mcp_servers.scams_mcp import fetch_ai_scams
 
 logger = logging.getLogger(__name__)
@@ -162,6 +162,7 @@ PostCategoryLiteral = Literal["ai_news", "ai_jobs", "ai_scam", "tech_meme"]
 
 class TriggerRequest(BaseModel):
     category: PostCategoryLiteral = "ai_news"
+    topic: str | None = Field(default=None, max_length=160)
 
 
 class FeedbackRequest(BaseModel):
@@ -494,6 +495,23 @@ async def preview_scraper(category: str, force_refresh: bool = False):
 # ------------------------------------------------------------------
 # LangGraph HITL Workflow Endpoints
 # ------------------------------------------------------------------
+@app.get("/api/trending", tags=["Trending"])
+async def get_trending_news(
+    topic: str = Query(default="", max_length=160),
+    limit: int = Query(default=12, ge=1, le=30),
+):
+    query = topic.strip()
+    if query:
+        items = await search_topic_news(query, max_items=limit)
+    else:
+        items = await search_topic_news(
+            "technology OR cryptocurrency OR artificial intelligence OR startup",
+            max_items=limit,
+        )
+        if not items:
+            items = await fetch_latest_ai_news(force_refresh=True, max_items=limit)
+    return {"topic": query, "items": items, "count": len(items)}
+
 @app.post("/api/workflows/trigger", tags=["LangGraph HITL Workflows"])
 async def trigger_new_draft(req: TriggerRequest):
     """Starts a new LangGraph draft pipeline and pauses at human_review_node."""
@@ -504,6 +522,7 @@ async def trigger_new_draft(req: TriggerRequest):
     initial_state = {
         "thread_id": thread_id,
         "category": req.category,
+        "topic": req.topic.strip() if req.topic else None,
         "revision_count": 0,
         "status": "drafting",
     }
