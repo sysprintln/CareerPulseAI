@@ -159,6 +159,9 @@ class RedditSetupRequest(BaseModel):
     subreddit: str = Field(..., min_length=2, max_length=21)
 
 
+class AutoPilotRequest(BaseModel):
+    enabled: bool
+
 class ApproveRequest(BaseModel):
     manual_text: str | None = Field(default=None, description="Optional manual text override before publishing.")
     include_image: bool = True
@@ -496,6 +499,17 @@ async def get_trending_news(
             items = await fetch_latest_ai_news(force_refresh=True, max_items=limit)
     return {"topic": query, "items": items, "count": len(items)}
 
+@app.get("/api/settings/auto-pilot", tags=["Settings"])
+async def get_auto_pilot_setting() -> dict[str, bool]:
+    return {"enabled": await redis_cache.get_auto_pilot_enabled()}
+
+
+@app.put("/api/settings/auto-pilot", tags=["Settings"])
+async def update_auto_pilot_setting(req: AutoPilotRequest) -> dict[str, bool]:
+    await redis_cache.set_auto_pilot_enabled(req.enabled)
+    logger.warning("Auto-pilot setting changed | enabled=%s", req.enabled)
+    return {"enabled": req.enabled}
+
 @app.post("/api/workflows/trigger", tags=["LangGraph HITL Workflows"])
 async def trigger_new_draft(req: TriggerRequest):
     """Starts a new LangGraph draft pipeline and pauses at human_review_node."""
@@ -509,10 +523,13 @@ async def trigger_new_draft(req: TriggerRequest):
         "topic": req.topic.strip() if req.topic else None,
         "revision_count": 0,
         "status": "drafting",
+        "auto_approve": await redis_cache.get_auto_pilot_enabled(),
+        "publish_linkedin": True,
+        "publish_reddit": False,
     }
 
     try:
-        await graph.ainvoke(initial_state, config=config)
+        final_state = await graph.ainvoke(initial_state, config=config)
         pending = await redis_cache.get_fast_cache(f"thread:pending:{thread_id}")
     except ValueError as exc:
         if str(exc).startswith("No fresh source available for category"):
@@ -527,9 +544,15 @@ async def trigger_new_draft(req: TriggerRequest):
         logger.exception("Draft workflow failed | thread_id=%s", thread_id)
         raise HTTPException(status_code=503, detail="Unable to create draft") from exc
 
+    workflow_status = final_state.get("status", "pending_review")
     return {
-        "message": "Draft created and paused for human review",
+        "message": (
+            "Workflow auto-published to LinkedIn"
+            if workflow_status == "published"
+            else "Draft created and paused for human review"
+        ),
         "thread_id": thread_id,
+        "status": workflow_status,
         "draft": pending,
     }
 
@@ -781,12 +804,13 @@ async def approve_and_publish(thread_id: str, req: ApproveRequest):
             detail=f"No pending draft found for thread_id '{thread_id}'.",
         )
 
+    if not req.publish_linkedin and not req.publish_reddit:
+        raise HTTPException(status_code=400, detail="Select at least one publishing platform.")
+
     graph = await get_compiled_graph()
     config = {"configurable": {"thread_id": thread_id}}
 
     # Resume the workflow with approve action
-    if not req.publish_linkedin and not req.publish_reddit:
-        raise HTTPException(status_code=400, detail="Select at least one publishing platform.")
     resume_payload = {
         "action": "approve",
         "manual_text": req.manual_text,

@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     EMBEDDING_DIM: int = 384
 
+
     @computed_field
     @property
     def sqlalchemy_database_url(self) -> str:

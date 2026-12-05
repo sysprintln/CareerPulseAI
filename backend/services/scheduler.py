@@ -7,6 +7,7 @@ from celery.schedules import crontab
 from celery.utils.log import get_task_logger
 
 from agents.graph import get_compiled_graph
+from cache.redis_client import redis_cache
 from config import settings
 from logging_config import configure_logging
 
@@ -35,7 +36,7 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
-    timezone="Asia/Kolkata",
+    timezone="Asia/Singapore",
     enable_utc=True,
     worker_concurrency=1,  # Strict single concurrency to protect free Groq/Gemini RPM
     worker_prefetch_multiplier=1,  # Prevent worker from prefetching countdown tasks early
@@ -49,8 +50,13 @@ celery_app.conf.update(
     },
 )
 
-MORNING_BATCH_CATEGORIES: tuple[str, ...] = ("ai_news", "ai_scam", "tech_meme")
-BATCH_STAGGER_SECONDS = 60
+MORNING_BATCH_CATEGORIES: tuple[str, ...] = (
+    "ai_news",
+    "ai_jobs",
+    "ai_scam",
+    "tech_meme",
+)
+BATCH_STAGGER_SECONDS = 15 * 60
 
 
 @celery_app.task(
@@ -63,7 +69,7 @@ BATCH_STAGGER_SECONDS = 60
     max_retries=3,
 )
 def run_category_workflow(self, category: str) -> dict[str, Any]:
-    """Executes a single category LangGraph pipeline until it pauses at human_review_node."""
+    """Runs one category workflow and leaves its draft for manual review."""
 
     async def _execute() -> dict[str, Any]:
         thread_id = f"{category}_{uuid.uuid4().hex[:8]}"
@@ -76,11 +82,15 @@ def run_category_workflow(self, category: str) -> dict[str, Any]:
             "category": category,
             "revision_count": 0,
             "status": "drafting",
+            "auto_approve": await redis_cache.get_auto_pilot_enabled(),
+            "publish_linkedin": True,
+            "publish_reddit": False,
         }
 
-        await graph.ainvoke(initial_state, config=config)
-        logger.info("Workflow paused for HITL review | thread_id=%s", thread_id)
-        return {"thread_id": thread_id, "category": category, "status": "paused_for_review"}
+        final_state = await graph.ainvoke(initial_state, config=config)
+        final_status = final_state.get("status", "paused_for_review")
+        logger.info("Scheduled workflow completed | thread_id=%s status=%s", thread_id, final_status)
+        return {"thread_id": thread_id, "category": category, "status": final_status}
 
     try:
         return _run_async(_execute())
@@ -92,8 +102,7 @@ def run_category_workflow(self, category: str) -> dict[str, Any]:
 @celery_app.task(name="services.scheduler.schedule_morning_batch")
 def schedule_morning_batch() -> dict[str, Any]:
     """
-    Queues daily drafts spaced 60 seconds apart so free-tier LLM rate limits
-    are never exceeded. All drafts will be waiting in the queue for review.
+    Queues daily drafts spaced 15 minutes apart for manual review.
     """
     try:
         queued_tasks = []

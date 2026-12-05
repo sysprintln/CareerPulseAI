@@ -338,7 +338,16 @@ async def human_review_node(state: PostState) -> Command[Literal["publish_node",
     await redis_cache.cache_pending_thread(state["thread_id"], pending_payload)
     await asyncio.to_thread(_upsert_pending_post_sync, state)
 
-    human_decision = interrupt(pending_payload)
+    if state.get("auto_approve", False):
+        logger.warning("Workflow auto-approved from saved setting | thread_id=%s", state["thread_id"])
+        human_decision = {
+            "action": "approve",
+            "include_image": True,
+            "publish_linkedin": True,
+            "publish_reddit": False,
+        }
+    else:
+        human_decision = interrupt(pending_payload)
     action = human_decision.get("action", "revise")
 
     if action == "approve":

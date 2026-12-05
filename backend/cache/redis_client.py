@@ -19,6 +19,7 @@ class RedisCacheManager:
     SEEN_URLS_SET_KEY = "dedup:seen_urls"
     PENDING_THREADS_SET_KEY = "threads:pending_set"
     PENDING_THREAD_TTL_SECONDS = 86400 * 7  # 7 days
+    AUTO_PILOT_SETTING_KEY = "settings:auto_pilot_enabled"
 
     def __init__(self, redis_url: str = settings.REDIS_URL) -> None:
         logger.info("Initializing Redis cache manager")
@@ -200,6 +201,15 @@ class RedisCacheManager:
         except Exception:
             logger.exception("Failed to evict pending workflow | thread_id=%s", thread_id)
             raise
+
+    async def get_auto_pilot_enabled(self) -> bool:
+        """Read persistent auto-pilot setting; absent setting defaults to manual mode."""
+        value = await self.client.get(self.AUTO_PILOT_SETTING_KEY)
+        return value in (b"1", "1", b"true", "true")
+
+    async def set_auto_pilot_enabled(self, enabled: bool) -> None:
+        """Persist whether new generated drafts should auto-publish to LinkedIn."""
+        await self.client.set(self.AUTO_PILOT_SETTING_KEY, "1" if enabled else "0")
 
     async def close(self) -> None:
         """Closes Redis client and disconnects the connection pool."""

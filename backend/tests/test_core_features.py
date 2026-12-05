@@ -1,0 +1,343 @@
+import asyncio
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from PIL import Image, ImageDraw
+
+# Tests mock embeddings and avoid requiring the production ONNX dependency locally.
+fastembed_stub = ModuleType("fastembed")
+fastembed_stub.TextEmbedding = object
+sys.modules.setdefault("fastembed", fastembed_stub)
+
+from agents import graph as graph_module
+from db import vector_store
+from db.models import ContentCategory
+from mcp_servers import base_utils, reddit_publisher
+from services import tldr_service
+from services.meme_service import render_template_meme
+from services.post_processor import post_process_linkedin_text
+
+
+class PostProcessingTests(unittest.TestCase):
+    def test_empty_and_whitespace_inputs_return_empty(self):
+        self.assertEqual(post_process_linkedin_text(""), "")
+        self.assertEqual(post_process_linkedin_text("  \n  "), "")
+
+    def test_removes_buzzwords_and_markdown_bold(self):
+        text = "**In today's fast-paced world,** AI can help. Moreover, teams can ship."
+        cleaned = post_process_linkedin_text(text)
+        self.assertNotIn("**", cleaned)
+        self.assertNotIn("In today's fast-paced world", cleaned)
+        self.assertNotIn("Moreover", cleaned)
+        self.assertIn("AI can help", cleaned)
+
+    def test_caps_emojis_at_default_limit(self):
+        cleaned = post_process_linkedin_text("AI 🚀⚡✨🔥💡 is moving")
+        self.assertLessEqual(sum(1 for char in cleaned if ord(char) > 0x1F000), 3)
+
+    def test_custom_emoji_limit_is_respected(self):
+        cleaned = post_process_linkedin_text("A 🚀 B ⚡ C ✨", max_emojis=1)
+        self.assertEqual(cleaned.count("🚀"), 1)
+        self.assertNotIn("⚡", cleaned)
+        self.assertNotIn("✨", cleaned)
+
+    def test_normalizes_newlines_and_whitespace(self):
+        cleaned = post_process_linkedin_text("  First\r\n\r\n\r\n  Second  ")
+        self.assertEqual(cleaned, "First\n\nSecond")
+
+
+class SourceUtilityTests(unittest.TestCase):
+    def test_normalizes_tracking_parameters_host_and_fragment(self):
+        result = base_utils.normalize_source_url(
+            "HTTPS://WWW.Example.com/article/?utm_source=newsletter&b=2&a=1&gclid=x#part"
+        )
+        self.assertEqual(result, "https://example.com/article?a=1&b=2")
+
+    def test_normalizes_default_ports_and_preserves_non_tracking_query(self):
+        result = base_utils.normalize_source_url("http://Example.com:80/path/?id=3&fbclid=abc")
+        self.assertEqual(result, "http://example.com/path?id=3")
+
+    def test_handles_empty_and_relative_urls(self):
+        self.assertEqual(base_utils.normalize_source_url(None), "")
+        self.assertEqual(base_utils.normalize_source_url("/Local/Path/"), "/local/path")
+
+    def test_normalizes_iso_rfc_and_epoch_dates_to_utc(self):
+        iso = base_utils.normalize_published_at("2025-01-02T03:04:05+02:00")
+        rfc = base_utils.normalize_published_at("Thu, 02 Jan 2025 01:04:05 GMT")
+        epoch = base_utils.normalize_published_at(1735779845)
+        self.assertEqual(iso, "2025-01-02T01:04:05+00:00")
+        self.assertTrue(rfc.endswith("+00:00"))
+        self.assertTrue(epoch.endswith("+00:00"))
+
+    def test_invalid_dates_return_empty(self):
+        self.assertEqual(base_utils.normalize_published_at("not a date"), "")
+        self.assertEqual(base_utils.normalize_published_at(None), "")
+
+    def test_clean_html_strips_noisy_tags_and_caps_length(self):
+        html = "<p>Hello <b>world</b></p><script>alert(1)</script><style>.x{}</style>"
+        self.assertEqual(base_utils.clean_html_to_text(html), "Hello world")
+        self.assertEqual(len(base_utils.clean_html_to_text("x" * 20, max_chars=5)), 5)
+        self.assertEqual(base_utils.clean_html_to_text("ignored", max_chars=0), "")
+
+    def test_filter_cache_sorts_newest_and_deduplicates_in_batch(self):
+        raw_items = [
+            {"url": "https://example.com/old?utm_source=x", "published_at": "2024-01-01T00:00:00Z"},
+            {"url": "https://example.com/new", "published_at": "2025-01-01T00:00:00Z"},
+            {"url": "https://www.example.com/new/#fragment", "published_at": "2025-01-01T00:00:00Z"},
+        ]
+        with (
+            patch.object(base_utils.redis_cache, "is_url_seen", new=AsyncMock(return_value=False)),
+            patch.object(base_utils.redis_cache, "set_fast_cache", new=AsyncMock()) as set_cache,
+        ):
+            fresh = asyncio.run(base_utils.filter_and_cache_unseen_items("feeds", raw_items))
+        self.assertEqual([item["published_at"] for item in fresh], ["2025-01-01T00:00:00Z", "2024-01-01T00:00:00Z"])
+        set_cache.assert_awaited_once_with("feeds", fresh, ttl_seconds=3600)
+
+    def test_filter_uses_requested_seen_namespace(self):
+        items = [{"url": "https://example.com/story", "published_at": ""}]
+        with (
+            patch.object(base_utils.redis_cache, "is_url_seen_in_namespace", new=AsyncMock(return_value=False)) as seen,
+            patch.object(base_utils.redis_cache, "set_fast_cache", new=AsyncMock()),
+        ):
+            result = asyncio.run(
+                base_utils.filter_and_cache_unseen_items("cache", items, seen_namespace="jobs")
+            )
+        self.assertEqual(result, items)
+        seen.assert_awaited_once_with("https://example.com/story", "jobs")
+
+
+class EmbeddingUtilityTests(unittest.TestCase):
+    def test_l2_normalizes_vectors_and_leaves_zero_vector(self):
+        self.assertEqual(vector_store._normalize_l2([3.0, 4.0]), [0.6, 0.8])
+        self.assertEqual(vector_store._normalize_l2([0.0, 0.0]), [0.0, 0.0])
+
+    def test_get_embedding_returns_normalized_384_dimensions(self):
+        vector = SimpleNamespace(tolist=lambda: [3.0, 4.0] + [0.0] * 382)
+        model = SimpleNamespace(embed=lambda texts: iter([vector]))
+        with (
+            patch.object(vector_store, "get_embedding_model", return_value=model),
+            patch.object(vector_store.settings, "EMBEDDING_DIM", 384),
+        ):
+            vector = vector_store.get_embedding("sample")
+        self.assertEqual(len(vector), 384)
+        self.assertAlmostEqual(math.sqrt(sum(value * value for value in vector)), 1.0)
+
+    def test_get_embedding_rejects_wrong_vector_dimension(self):
+        vector = SimpleNamespace(tolist=lambda: [1.0, 2.0])
+        model = SimpleNamespace(embed=lambda texts: iter([vector]))
+        with (
+            patch.object(vector_store, "get_embedding_model", return_value=model),
+            patch.object(vector_store.settings, "EMBEDDING_DIM", 384),
+            self.assertRaisesRegex(ValueError, "expected 384"),
+        ):
+            vector_store.get_embedding("sample")
+
+    def test_style_search_skips_empty_query(self):
+        with patch.object(vector_store, "get_embedding") as embed:
+            self.assertEqual(vector_store.get_style_examples(None, None, "  "), [])
+        embed.assert_not_called()
+
+
+class MemeRenderingTests(unittest.TestCase):
+    def test_renders_captioned_template_png(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template_path = Path(directory) / "template.png"
+            output_path = Path(directory) / "output.png"
+            image = Image.new("RGB", (400, 400), "white")
+            draw = ImageDraw.Draw(image)
+            for x in range(0, 400, 20):
+                draw.line((x, 0, x, 399), fill=(x % 255, 80, 160), width=3)
+            image.save(template_path)
+
+            rendered = render_template_meme(
+                str(template_path),
+                str(output_path),
+                [{"label": "top", "x": 20, "y": 20, "w": 360, "h": 140}],
+                ["TEST CAPTION"],
+            )
+            self.assertTrue(Path(rendered).is_file())
+            with Image.open(rendered) as result:
+                self.assertEqual(result.format, "PNG")
+                self.assertEqual(result.size, (400, 400))
+
+    def test_missing_template_raises_clear_file_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(FileNotFoundError, "Blank template"):
+                render_template_meme(
+                    str(Path(directory) / "missing.png"),
+                    str(Path(directory) / "output.png"),
+                    [],
+                    [],
+                )
+
+
+class PublishNodeTests(unittest.IsolatedAsyncioTestCase):
+    async def run_publish(self, state, linkedin_result=None, reddit_result=None, linkedin_error=None, reddit_error=None):
+        cache = SimpleNamespace(evict_pending_thread=AsyncMock())
+        linkedin = AsyncMock(return_value=linkedin_result or {"linkedin_urn": "urn:li:share:1"})
+        if linkedin_error:
+            linkedin.side_effect = linkedin_error
+        reddit = AsyncMock(return_value=reddit_result or {"url": "https://reddit.example/post/1"})
+        if reddit_error:
+            reddit.side_effect = reddit_error
+
+        with (
+            patch.object(graph_module, "redis_cache", cache),
+            patch.object(graph_module, "publish_linkedin_post", linkedin),
+            patch("mcp_servers.reddit_publisher.publish_reddit_post", reddit),
+            patch.object(graph_module.asyncio, "to_thread", new=AsyncMock(return_value=None)),
+        ):
+            result = await graph_module.publish_node(state)
+        return result, linkedin, reddit, cache
+
+    async def test_publishes_linkedin_only(self):
+        result, linkedin, reddit, cache = await self.run_publish(
+            {"thread_id": "t1", "draft_text": "post", "publish_linkedin": True, "publish_reddit": False}
+        )
+        self.assertIn("linkedin", result["platform_results"])
+        linkedin.assert_awaited_once()
+        reddit.assert_not_awaited()
+        cache.evict_pending_thread.assert_awaited_once_with("t1")
+
+    async def test_publishes_reddit_only(self):
+        result, linkedin, reddit, _ = await self.run_publish(
+            {"thread_id": "t2", "draft_text": "post", "source_title": "title", "publish_linkedin": False, "publish_reddit": True}
+        )
+        self.assertIn("reddit", result["platform_results"])
+        linkedin.assert_not_awaited()
+        reddit.assert_awaited_once_with(title="title", body="post")
+
+    async def test_publishes_both_selected_platforms(self):
+        result, linkedin, reddit, _ = await self.run_publish(
+            {"thread_id": "t3", "draft_text": "post", "publish_linkedin": True, "publish_reddit": True}
+        )
+        self.assertEqual(set(result["platform_results"]), {"linkedin", "reddit"})
+        linkedin.assert_awaited_once()
+        reddit.assert_awaited_once()
+
+    async def test_raises_when_every_selected_platform_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "every selected platform"):
+            await self.run_publish(
+                {"thread_id": "t4", "draft_text": "post", "publish_linkedin": True, "publish_reddit": True},
+                linkedin_error=RuntimeError("LinkedIn unavailable"),
+                reddit_error=RuntimeError("Reddit unavailable"),
+            )
+
+
+class TldrServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_source_skips_llm_and_embedding(self):
+        existing = SimpleNamespace(tldr_summary="cached summary")
+        query = SimpleNamespace(
+            filter=MagicMock(return_value=SimpleNamespace(first=MagicMock(return_value=existing)))
+        )
+        db = SimpleNamespace(query=MagicMock(return_value=query))
+        with patch.object(tldr_service.redis_cache, "hash_url", return_value="hash"), patch.object(
+            tldr_service, "get_llm_factory"
+        ) as llm_factory, patch.object(tldr_service, "get_embedding") as embed:
+            result = await tldr_service.generate_tldr_and_check_db(
+                db, "https://example.com", "title", "raw", ContentCategory.AI_NEWS
+            )
+        self.assertIs(result, existing)
+        llm_factory.assert_not_called()
+        embed.assert_not_called()
+
+    async def test_empty_llm_summary_fails_without_embedding(self):
+        query = SimpleNamespace(
+            filter=MagicMock(return_value=SimpleNamespace(first=MagicMock(return_value=None)))
+        )
+        db = SimpleNamespace(query=MagicMock(return_value=query))
+        llm = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content="  ")))
+        with patch.object(tldr_service.redis_cache, "hash_url", return_value="hash"), patch.object(
+            tldr_service, "get_llm_factory", return_value=llm
+        ), patch.object(tldr_service, "get_embedding") as embed:
+            with self.assertRaisesRegex(ValueError, "empty TL;DR"):
+                await tldr_service.generate_tldr_and_check_db(
+                    db, "https://example.com", "title", "raw", ContentCategory.AI_NEWS
+                )
+        embed.assert_not_called()
+
+    async def test_new_summary_is_embedded_and_committed(self):
+        query = SimpleNamespace(
+            filter=MagicMock(return_value=SimpleNamespace(first=MagicMock(return_value=None)))
+        )
+        db = SimpleNamespace(
+            query=MagicMock(return_value=query),
+            add=MagicMock(),
+            commit=MagicMock(),
+            refresh=MagicMock(),
+        )
+        llm = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content="summary text")))
+        with patch.object(tldr_service.redis_cache, "hash_url", return_value="hash"), patch.object(
+            tldr_service, "get_llm_factory", return_value=llm
+        ), patch.object(tldr_service, "get_embedding", return_value=[0.0] * 384) as embed:
+            result = await tldr_service.generate_tldr_and_check_db(
+                db, "https://example.com", "title", "raw", ContentCategory.AI_NEWS
+            )
+        self.assertEqual(result.tldr_summary, "summary text")
+        self.assertEqual(result.embedding, [0.0] * 384)
+        db.add.assert_called_once_with(result)
+        db.commit.assert_called_once()
+        db.refresh.assert_called_once_with(result)
+        embed.assert_called_once_with("summary text")
+
+
+class RedditPublisherValidationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_credentials_fail_before_network_call(self):
+        with (
+            patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_ENDPOINT", ""),
+            patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_MANAGED_TOKEN", ""),
+            patch.object(reddit_publisher.settings, "REDDIT_SUBREDDIT", ""),
+            patch("mcp_servers.reddit_publisher.httpx.AsyncClient") as client,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "needs DEVVIT_REDDIT_ENDPOINT"):
+                await reddit_publisher.publish_reddit_post("title", "body")
+        client.assert_not_called()
+
+    async def test_non_https_endpoint_fails_before_network_call(self):
+        with (
+            patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_ENDPOINT", "http://devvit-external.devvit.net"),
+            patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_MANAGED_TOKEN", "token"),
+            patch.object(reddit_publisher.settings, "REDDIT_SUBREDDIT", "test"),
+            patch("mcp_servers.reddit_publisher.httpx.AsyncClient") as client,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "must use HTTPS"):
+                await reddit_publisher.publish_reddit_post("title", "body")
+        client.assert_not_called()
+
+    async def test_reddit_post_success_returns_published_url(self):
+        response = SimpleNamespace(raise_for_status=MagicMock(), json=lambda: {"url": "https://reddit.example/post/1"})
+        client_instance = SimpleNamespace(post=AsyncMock(return_value=response))
+        client_context = MagicMock()
+        client_context.__aenter__ = AsyncMock(return_value=client_instance)
+        client_context.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_ENDPOINT", "https://app-external.devvit.net/post"),
+            patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_MANAGED_TOKEN", "managed-token"),
+            patch.object(reddit_publisher.settings, "REDDIT_SUBREDDIT", "r/test"),
+            patch("mcp_servers.reddit_publisher.httpx.AsyncClient", return_value=client_context),
+        ):
+            result = await reddit_publisher.publish_reddit_post("A" * 350, "body")
+        self.assertEqual(result, {"status": "published", "url": "https://reddit.example/post/1"})
+        payload = client_instance.post.await_args.kwargs["json"]
+        self.assertEqual(len(payload["title"]), 300)
+        self.assertEqual(payload["subreddit"], "test")
+
+    async def test_reddit_error_payload_or_missing_url_fails(self):
+        for payload, expected in (({"error": "rejected"}, "publish failed"), ({}, "did not include")):
+            response = SimpleNamespace(raise_for_status=MagicMock(), json=lambda payload=payload: payload)
+            client_instance = SimpleNamespace(post=AsyncMock(return_value=response))
+            client_context = MagicMock()
+            client_context.__aenter__ = AsyncMock(return_value=client_instance)
+            client_context.__aexit__ = AsyncMock(return_value=False)
+            with self.subTest(payload=payload), patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_ENDPOINT", "https://app-external.devvit.net/post"), patch.object(reddit_publisher.settings, "DEVVIT_REDDIT_MANAGED_TOKEN", "managed-token"), patch.object(reddit_publisher.settings, "REDDIT_SUBREDDIT", "test"), patch("mcp_servers.reddit_publisher.httpx.AsyncClient", return_value=client_context):
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    await reddit_publisher.publish_reddit_post("title", "body")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,5 +38,6 @@ class PostState(TypedDict):
     include_image: bool
     publish_linkedin: bool
     publish_reddit: bool
+    auto_approve: bool
     status: PostStatus
     linkedin_urn: str | None

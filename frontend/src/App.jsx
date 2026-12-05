@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
-import { Target, CheckCircle2, AlertCircle, X, RefreshCw, LogOut, ListChecks } from "lucide-react";
+import { Target, CheckCircle2, AlertCircle, X, RefreshCw, LogOut, ListChecks, Power } from "lucide-react";
 import SidebarQueue from "./components/SidebarQueue";
 import LinkedInPreview from "./components/LinkedInPreview";
 import FeedbackChat from "./components/FeedbackChat";
@@ -24,6 +24,8 @@ export default function App() {
   const [publishLinkedIn, setPublishLinkedIn] = useState(true);
   const [publishReddit, setPublishReddit] = useState(false);
   const [redditConfigured, setRedditConfigured] = useState(false);
+  const [autoPilotEnabled, setAutoPilotEnabled] = useState(false);
+  const [isSavingAutoPilot, setIsSavingAutoPilot] = useState(false);
   const [uploadedMedia, setUploadedMedia] = useState(null);
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -60,6 +62,37 @@ export default function App() {
     const timer = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  const refreshAutoPilotSetting = useCallback(async () => {
+    try {
+      const { data } = await axios.get(`${API_BASE}/api/settings/auto-pilot`);
+      setAutoPilotEnabled(Boolean(data.enabled));
+    } catch (err) {
+      console.error("Failed to load auto-pilot setting:", err);
+    }
+  }, []);
+
+  const handleAutoPilotToggle = async () => {
+    if (isSavingAutoPilot) return;
+    const nextEnabled = !autoPilotEnabled;
+    setIsSavingAutoPilot(true);
+    try {
+      const { data } = await axios.put(`${API_BASE}/api/settings/auto-pilot`, {
+        enabled: nextEnabled,
+      });
+      setAutoPilotEnabled(Boolean(data.enabled));
+      showToast(
+        "success",
+        data.enabled
+          ? "Auto-pilot enabled for new workflows. They will publish to LinkedIn automatically."
+          : "Auto-pilot disabled. New workflows will wait for manual approval."
+      );
+    } catch (err) {
+      showToast("error", err.response?.data?.detail || "Could not update auto-pilot setting.");
+    } finally {
+      setIsSavingAutoPilot(false);
+    }
+  };
 
   const refreshLinkedInStatus = useCallback(async () => {
     try {
@@ -175,8 +208,11 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (isAuthenticated) fetchPending({ autoSelectFirst: true });
-  }, [fetchPending, isAuthenticated]);
+    if (isAuthenticated) {
+      fetchPending({ autoSelectFirst: true });
+      refreshAutoPilotSetting();
+    }
+  }, [fetchPending, isAuthenticated, refreshAutoPilotSetting]);
 
   const handleSelectDraft = (draft) => {
     setActiveDraft(draft);
@@ -203,7 +239,12 @@ export default function App() {
         setManualText(res.data.draft?.draft_text || "");
         setUploadedMedia(null);
       }
-      showToast("success", "New draft generated and queued for review.");
+      showToast(
+        "success",
+        res.data.status === "published"
+          ? "Auto-pilot published this workflow to LinkedIn."
+          : "New draft generated and queued for manual review."
+      );
     } catch (err) {
       showToast(
         "error",
@@ -546,6 +587,21 @@ export default function App() {
           </span>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoPilotEnabled}
+              onClick={handleAutoPilotToggle}
+              disabled={isSavingAutoPilot}
+              title={autoPilotEnabled ? "Auto-pilot on: new workflows publish automatically" : "Auto-pilot off: new workflows wait for manual approval"}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${autoPilotEnabled ? "border-amber-500/50 bg-amber-500/10 text-amber-300" : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"}`}
+            >
+              <Power size={14} />
+              Auto-pilot {autoPilotEnabled ? "ON" : "OFF"}
+              <span className={`relative h-4 w-7 rounded-full transition ${autoPilotEnabled ? "bg-amber-500" : "bg-slate-600"}`}>
+                <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${autoPilotEnabled ? "left-3.5" : "left-0.5"}`} />
+              </span>
+            </button>
             <span className="max-w-40 truncate text-xs text-slate-500" title={authenticatedEmail}>{authenticatedEmail}</span>
             <button
               type="button"
