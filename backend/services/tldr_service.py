@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from agents.llm_wrapper import get_llm_factory
 from cache.redis_client import redis_cache
+from config import settings
 from db.models import ContentCategory, SeenSource
 from db.vector_store import get_embedding
 
@@ -58,8 +59,24 @@ async def generate_tldr_and_check_db(
         raise ValueError(f"LLM returned an empty TL;DR summary for URL: {url}")
 
     # 3. Run CPU-bound embedding off the main asyncio event loop
-    tldr_vector = await asyncio.to_thread(get_embedding, tldr_text)
-
+    try:
+        tldr_vector = await asyncio.to_thread(get_embedding, tldr_text)
+    except Exception as exc:
+        if "User location is not supported" in str(exc):
+            logger.exception(
+                "Google rejected source embedding because the request location is unsupported "
+                "| operation=ingest_tldr_embedding category=%s model=%s "
+                "hint=use a Google API supported in the deployment region or deploy from a supported region",
+                category.value,
+                settings.EMBEDDING_MODEL,
+            )
+        else:
+            logger.exception(
+                "Source embedding failed | operation=ingest_tldr_embedding category=%s model=%s",
+                category.value,
+                settings.EMBEDDING_MODEL,
+            )
+        raise
     # 4. Persist to PostgreSQL with race-condition handling
     seen_source = SeenSource(
         url_hash=url_hash,
