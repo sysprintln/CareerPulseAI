@@ -4,7 +4,7 @@ import platform
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 logger = logging.getLogger("Meme_Service")
 
@@ -177,6 +177,8 @@ def render_template_meme(
 
     with Image.open(template) as raw_img:
         img = raw_img.convert("RGB")
+        if max(ImageStat.Stat(img).stddev) < 8:
+            raise ValueError(f"Meme template has no usable image detail: {template_path}")
         draw = ImageDraw.Draw(img)
 
         for box, raw_text in zip(box_coords, texts):

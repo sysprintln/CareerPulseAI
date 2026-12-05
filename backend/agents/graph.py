@@ -155,19 +155,17 @@ def _render_local_template_sync(
     with SessionLocal() as db:
         tpl = db.query(MemeTemplate).filter_by(id=template_id).first() or db.query(MemeTemplate).first()
 
-        if tpl:
-            if not os.path.exists(tpl.file_path):
-                os.makedirs(os.path.dirname(tpl.file_path), exist_ok=True)
-                Image.new("RGB", (700, 600), (45, 55, 72)).save(tpl.file_path)
+        if tpl is None:
+            raise FileNotFoundError("No meme templates are registered.")
+        if not os.path.isfile(tpl.file_path):
+            raise FileNotFoundError(f"Meme template image is missing: {tpl.file_path}")
 
-            render_template_meme(
-                template_path=tpl.file_path,
-                output_path=output_path,
-                box_coords=tpl.box_coordinates_json,
-                texts=[top_text, bottom_text],
-            )
-        else:
-            Image.new("RGB", (700, 600), (45, 55, 72)).save(output_path)
+        render_template_meme(
+            template_path=tpl.file_path,
+            output_path=output_path,
+            box_coords=tpl.box_coordinates_json,
+            texts=[top_text, bottom_text],
+        )
 
 
 async def generate_meme_node(state: PostState) -> dict[str, Any]:
@@ -183,7 +181,6 @@ async def generate_meme_node(state: PostState) -> dict[str, Any]:
 
     try:
         if mode == "ai_custom" and concept.get("ai_image_prompt"):
-            os.makedirs(os.path.dirname(output_path), exist_ok=True)
             await generate_pollinations_meme(
                 prompt=concept["ai_image_prompt"],
                 header_text=f"{top_text} — {bottom_text}",
@@ -198,10 +195,16 @@ async def generate_meme_node(state: PostState) -> dict[str, Any]:
                 bottom_text,
             )
     except Exception:
-        logger.exception("Meme generation failed; falling back to placeholder.")
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        await asyncio.to_thread(
-            lambda: Image.new("RGB", (700, 600), (45, 55, 72)).save(output_path)
+        logger.exception("Template meme failed; trying generated-image fallback.")
+        fallback_prompt = (
+            f"Create a humorous, polished technology meme illustration about {state.get('source_title', state['source_tldr'])}. "
+            f"Visual concept: {concept.get('ai_image_prompt') or 'a relatable tech workplace or developer scenario'}. "
+            "Do not include any text, letters, captions, logos, watermarks, blank panels, or empty boxes in the image."
+        )
+        await generate_pollinations_meme(
+            prompt=fallback_prompt,
+            header_text=f"{top_text} — {bottom_text}",
+            output_path=output_path,
         )
 
     updated_draft = state["draft_text"]
