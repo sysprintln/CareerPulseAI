@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 import os
 import uuid
 from datetime import datetime, timezone
@@ -471,6 +472,8 @@ async def get_compiled_graph():
 
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from langgraph.graph import END, START, StateGraph
+    from psycopg import AsyncConnection
+    from psycopg.rows import dict_row
 
     workflow = StateGraph(PostState)
     workflow.add_node("ingest_and_tldr_node", ingest_and_tldr_node)
@@ -489,9 +492,19 @@ async def get_compiled_graph():
     workflow.add_edge("reviser_node", "human_review_node")
     workflow.add_edge("publish_node", END)
 
-    _checkpointer_context = AsyncPostgresSaver.from_conn_string(
-        settings.psycopg_database_url
-    )
+    @asynccontextmanager
+    async def open_checkpointer_connection():
+        # Disable prepared statements for compatibility with PostgreSQL poolers
+        # that may reuse server connections across client connections.
+        async with await AsyncConnection.connect(
+            settings.psycopg_database_url,
+            autocommit=True,
+            prepare_threshold=None,
+            row_factory=dict_row,
+        ) as conn:
+            yield AsyncPostgresSaver(conn=conn)
+
+    _checkpointer_context = open_checkpointer_connection()
     checkpointer = await _checkpointer_context.__aenter__()
     await checkpointer.setup()
     _compiled_graph = workflow.compile(checkpointer=checkpointer)
