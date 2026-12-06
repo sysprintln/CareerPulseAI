@@ -3,6 +3,13 @@ import axios from "axios";
 import { API_BASE } from "../api";
 import { ExternalLink, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 
+const CATEGORY_LABELS = {
+  ai_news: "AI News",
+  ai_jobs: "AI Jobs",
+  ai_scam: "Scam Alert",
+  tech_meme: "Tech Meme",
+};
+
 const FILTERS = [
   { id: "all", label: "All platforms" },
   { id: "linkedin", label: "LinkedIn" },
@@ -82,7 +89,7 @@ export default function PublishedPosts() {
                       {target}
                     </span>
                   ))}
-                  <span className="rounded-full bg-slate-800 px-2.5 py-1 text-[10px] text-slate-400">{post.category?.replaceAll("_", " ")}</span>
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${post.category === "ai_jobs" ? "bg-amber-500/15 text-amber-300" : post.category === "tech_meme" ? "bg-purple-500/15 text-purple-300" : post.category === "ai_scam" ? "bg-red-500/15 text-red-300" : "bg-blue-500/15 text-blue-300"}`}>{CATEGORY_LABELS[post.category] || post.category?.replaceAll("_", " ") || "Post"}</span>
                 </div>
                 <time className="text-xs text-slate-400">{formatDate(post.published_at)}</time>
               </div>

@@ -18,6 +18,12 @@ import {
 
 const HOOK_FOLD_LIMIT = 210;
 const LINKEDIN_MAX_CHARS = 3000;
+const CATEGORY_LABELS = {
+  ai_news: "AI News",
+  ai_jobs: "AI Jobs",
+  ai_scam: "Scam Alert",
+  tech_meme: "Tech Meme",
+};
 
 export default function LinkedInPreview({ draft, manualText = "", setManualText, uploadedMedia, setUploadedMedia, includeImage, setIncludeImage }) {
   const [isEditingManual, setIsEditingManual] = useState(false);
@@ -132,6 +138,9 @@ export default function LinkedInPreview({ draft, manualText = "", setManualText,
       <div className="w-full max-w-xl">
         {/* Top Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${draft.category === "ai_jobs" ? "bg-amber-500/15 text-amber-300" : draft.category === "tech_meme" ? "bg-purple-500/15 text-purple-300" : draft.category === "ai_scam" ? "bg-red-500/15 text-red-300" : "bg-blue-500/15 text-blue-300"}`}>
+            {CATEGORY_LABELS[draft.category] || draft.category?.replaceAll("_", " ") || "Post"}
+          </span>
           <span className="text-xs text-slate-400">
             Thread ID:{" "}
             <code className="text-slate-200 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
