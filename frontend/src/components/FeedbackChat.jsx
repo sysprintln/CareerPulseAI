@@ -72,7 +72,7 @@ export default function FeedbackChat({
   };
 
   return (
-    <aside className="w-96 bg-slate-900 border-l border-slate-800 p-4 flex flex-col justify-between h-screen text-slate-100 select-none">
+    <aside className="feedback-panel w-96 bg-slate-900 border-l border-slate-800 p-4 flex flex-col justify-between h-screen text-slate-100 select-none">
       {/* Scrollable Upper Section */}
       <div className="overflow-y-auto pr-1 space-y-5">
         {/* Header */}

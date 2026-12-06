@@ -149,7 +149,7 @@ export default function SidebarQueue({
   const isFinishedState = deleteModal.success || deleteModal.error;
 
   return (
-    <aside className="w-80 bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800 h-screen select-none">
+    <aside className="draft-queue w-80 bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800 h-screen select-none">
       {/* Header */}
       <div className="p-4 border-b border-slate-800 flex items-center justify-between">
         <div>

@@ -1,0 +1,171 @@
+/* Mobile-only layout support; desktop styles remain unchanged. */
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    height: 100%;
+    min-height: 100%;
+    overflow: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .app-nav {
+    order: 0;
+    width: 100%;
+    height: auto;
+    min-height: 48px;
+    flex-direction: row;
+    justify-content: space-around;
+    padding: 4px 8px;
+    border-right: 0;
+    border-bottom: 1px solid rgb(30 41 59);
+  }
+
+  .app-nav button {
+    writing-mode: horizontal-tb;
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+
+  .app-workspace {
+    display: contents;
+  }
+
+  .app-workspace > header {
+    order: 1;
+    height: auto;
+    min-height: 52px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .app-workspace > header > div {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
+  .app-workspace > header button {
+    min-height: 38px;
+  }
+
+  .draft-queue {
+    order: 2;
+    width: 100%;
+    height: min(55dvh, 440px);
+    min-height: 260px;
+    flex: 0 0 auto;
+    border-right: 0;
+    border-left: 0;
+    border-top: 1px solid rgb(30 41 59);
+  }
+
+  .feedback-panel {
+    order: 4;
+    height: min(65dvh, 520px);
+    min-height: 320px;
+    overflow-y: auto;
+    justify-content: flex-start;
+    gap: 16px;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+
+  .app-workspace > main {
+    order: 3;
+    width: 100%;
+    flex: none;
+    min-height: 0;
+    padding: 12px;
+  }
+
+  .app-workspace > main > div {
+    max-width: 100%;
+  }
+
+  .app-workspace > main > div > div:first-child {
+    align-items: flex-start;
+  }
+
+  .trending-layout {
+    height: auto;
+    min-height: 0;
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .trending-sidebar {
+    width: auto;
+    flex: none;
+    border-right: 0;
+    border-bottom: 1px solid rgb(30 41 59);
+    padding: 12px;
+  }
+
+  .trending-sidebar ol {
+    display: flex;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+
+  .trending-sidebar ol li {
+    min-width: 150px;
+  }
+
+  .trending-layout > section {
+    overflow: visible;
+    padding: 12px;
+  }
+
+  .trending-layout > section > div > div:first-child {
+    flex-wrap: wrap;
+  }
+
+  .trending-layout > section > div > div:first-child > div {
+    flex-basis: 100%;
+  }
+
+  main.flex-1.min-w-0.h-screen {
+    order: 1;
+    width: 100%;
+    flex: none;
+    height: auto;
+    min-height: 0;
+    padding: 12px;
+  }
+
+  main.flex-1.min-w-0.h-screen > div > div:nth-child(2) {
+    flex-wrap: wrap;
+  }
+
+  main.flex-1.min-w-0.h-screen > div > div:nth-child(2) button {
+    flex: 1 1 auto;
+  }
+
+  .feedback-panel textarea {
+    font-size: 16px;
+  }
+
+  .app-shell input,
+  .app-shell textarea,
+  .app-shell select {
+    max-width: 100%;
+  }
+}
+
+@supports not (height: 100dvh) {
+  @media (max-width: 767px) {
+    .app-shell {
+      height: 100vh;
+      min-height: 100vh;
+    }
+  }
+}

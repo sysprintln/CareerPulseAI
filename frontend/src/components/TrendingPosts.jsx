@@ -85,8 +85,8 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
   };
 
   return (
-    <main className="flex h-screen flex-1 min-w-0 overflow-y-auto bg-slate-950 text-slate-100">
-      <aside className="w-60 shrink-0 border-r border-slate-800 bg-slate-900/70 p-4">
+    <main className="trending-layout flex h-screen flex-1 min-w-0 overflow-y-auto bg-slate-950 text-slate-100">
+      <aside className="trending-sidebar w-60 shrink-0 border-r border-slate-800 bg-slate-900/70 p-4">
         <div className="mb-1 flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-white">Top tech topics</h2>
           <button type="button" onClick={() => refreshSection("topics")} disabled={Boolean(refreshingSection)} aria-label="Refresh top tech topics" title="Refresh all top tech topics" className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">

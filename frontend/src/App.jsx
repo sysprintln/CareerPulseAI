@@ -432,7 +432,7 @@ export default function App() {
   const isDeleteFinished = deleteModal.success || deleteModal.error;
 
   return (
-    <div className="flex h-screen bg-slate-950 overflow-hidden relative text-slate-100">
+    <div className="app-shell flex h-screen bg-slate-950 overflow-hidden relative text-slate-100">
       {toast && (
         <div
           role="status"
@@ -558,7 +558,7 @@ export default function App() {
         </div>
       )}
 
-      <aside className="flex h-screen w-16 shrink-0 flex-col items-center gap-2 border-r border-slate-800 bg-slate-900 py-4">
+      <aside className="app-nav flex h-screen w-16 shrink-0 flex-col items-center gap-2 border-r border-slate-800 bg-slate-900 py-4">
         <button type="button" onClick={() => setActiveTab("drafts")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "drafts" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Drafts</button>
         <button type="button" onClick={() => setActiveTab("published")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "published" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Published</button>
         <button type="button" onClick={() => setActiveTab("trending")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "trending" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Trending</button>
@@ -579,7 +579,7 @@ export default function App() {
         fetchPending={fetchPending}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-screen">
+      <div className="app-workspace flex-1 flex flex-col min-w-0 h-screen">
         <header className="h-12 px-6 border-b border-slate-800/80 bg-slate-900/50 flex items-center justify-between shrink-0">
           <span className="flex items-center gap-1.5 text-xs text-slate-400" title="Pending queue">
             <ListChecks size={16} />
