@@ -1,6 +1,8 @@
 import logging
 import os
 import platform
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +64,24 @@ def _load_font(font_path: Path | None, size: int) -> ImageFont.FreeTypeFont | Im
         return ImageFont.load_default(size=size)
     except TypeError:
         return ImageFont.load_default()
+
+
+def _sanitize_caption_text(text: str) -> str:
+    """Remove unsupported glyphs and normalize whitespace for meme fonts."""
+    replacements = str.maketrans({
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u00a0": " ",
+    })
+    normalized = unicodedata.normalize("NFKD", str(text or "").translate(replacements))
+    cleaned = []
+    for char in normalized:
+        if char.isascii() and char.isprintable():
+            cleaned.append(char)
+        elif unicodedata.combining(char):
+            continue
+        else:
+            cleaned.append(" ")
+    return re.sub(r"\s+", " ", "".join(cleaned)).strip()
 
 
 def _wrap_text(text: str, draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont, max_width: int) -> list[str]:
@@ -155,7 +175,7 @@ def render_builtin_meme(output_path: str, template_id: str, top_text: str, botto
 
     def text_box(text: str, box: tuple[int, int, int, int], size: int = 50, color=(255, 255, 255)) -> None:
         left, top, right, bottom = box
-        normalized = " ".join((text or "").upper().split())
+        normalized = _sanitize_caption_text(text).upper()
         font, lines, used_height = _fit_text_in_box(normalized, draw, font_path, right - left, bottom - top, size)
         step = getattr(font, "size", size) + LINE_SPACING
         y = top + max(0, (bottom - top - used_height) // 2)
@@ -282,7 +302,7 @@ def render_template_meme(
             raise ValueError(f"Meme template has no usable image detail: {template_path}")
         draw = ImageDraw.Draw(img)
         for box, raw_text in zip(box_coords, texts):
-            text = raw_text.upper().strip()
+            text = _sanitize_caption_text(raw_text).upper()
             if not text:
                 continue
             bx, by = int(box["x"]), int(box["y"])

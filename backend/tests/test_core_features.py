@@ -21,7 +21,7 @@ from db.models import ContentCategory
 from mcp_servers import base_utils, reddit_publisher
 from services import tldr_service
 from services.meme_catalog import MEME_TEMPLATE_IDS
-from services.meme_service import render_builtin_meme, render_template_meme
+from services.meme_service import _sanitize_caption_text, render_builtin_meme, render_template_meme
 from services.post_processor import post_process_linkedin_text
 
 
@@ -146,6 +146,12 @@ class EmbeddingUtilityTests(unittest.TestCase):
 
 
 class MemeRenderingTests(unittest.TestCase):
+    def test_meme_caption_removes_unsupported_glyphs_and_normalizes_spacing(self):
+        cleaned = _sanitize_caption_text("AI  \u2612  agents\u00a0meet — deploy \ud83d\ude80")
+        self.assertEqual(cleaned, "AI agents meet - deploy")
+        self.assertNotIn("\u2612", cleaned)
+        self.assertNotIn("\ud83d\ude80", cleaned)
+
     def test_catalog_contains_twenty_unique_templates(self):
         self.assertEqual(len(MEME_TEMPLATE_IDS), 20)
         self.assertEqual(len(set(MEME_TEMPLATE_IDS)), 20)
