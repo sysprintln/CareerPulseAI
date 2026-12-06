@@ -3,46 +3,50 @@ import axios from "axios";
 import { ExternalLink, RefreshCw, Sparkles } from "lucide-react";
 import { API_BASE } from "../api";
 
-const TOPICS = [
-  "Bitcoin and crypto",
-  "Ethereum",
-  "AI agents",
-  "Nvidia chips",
-  "OpenAI",
-  "Anthropic Claude",
-  "Apple technology",
-  "Cybersecurity",
-  "Robotics",
-  "Startups and venture capital",
-];
+const STOP_WORDS = new Set([
+  "about", "after", "also", "amid", "been", "being", "could", "from", "have",
+  "into", "more", "most", "over", "says", "their", "there", "these", "they",
+  "this", "those", "through", "under", "were", "what", "when", "where", "which",
+  "while", "with", "would", "your", "latest", "report", "reports", "news", "update",
+  "updates", "today", "new", "tech", "technology", "using", "make", "makes",
+]);
 
-const TECH_HASHTAGS = [
-  { tag: "#AI", use: "AI news and tools" },
-  { tag: "#AIAgents", use: "AI agent updates and memes" },
-  { tag: "#OpenAI", use: "AI product news" },
-  { tag: "#ClaudeAI", use: "Anthropic and Claude updates" },
-  { tag: "#Bitcoin", use: "Crypto news and scams" },
-  { tag: "#Ethereum", use: "Web3 and crypto stories" },
-  { tag: "#Cybersecurity", use: "Security alerts and scam awareness" },
-  { tag: "#TechJobs", use: "Technology jobs and hiring" },
-  { tag: "#Hiring", use: "Job openings and recruitment" },
-  { tag: "#TechMeme", use: "Technology memes and humor" },
-];
+function trendingTerms(items, phraseLength = 2, limit = 10) {
+  const scores = new Map();
+  for (const item of items) {
+    const titleWords = (item.title || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+    const summaryWords = (item.summary || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+    for (const [words, weight] of [[titleWords, 3], [summaryWords, 1]]) {
+      for (let i = 0; i <= words.length - phraseLength; i += 1) {
+        const parts = words.slice(i, i + phraseLength);
+        if (parts.some((word) => word.length < 3 || STOP_WORDS.has(word))) continue;
+        const term = parts.join(" ");
+        scores.set(term, (scores.get(term) || 0) + weight);
+      }
+    }
+  }
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([term]) => term);
+}
 
 export default function TrendingPosts({ onGenerate, isGenerating = false }) {
   const [topic, setTopic] = useState("");
   const [activeSearch, setActiveSearch] = useState("");
   const [showMoreTopics, setShowMoreTopics] = useState(false);
+  const [timeframe, setTimeframe] = useState("24h");
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [refreshingTerm, setRefreshingTerm] = useState("");
 
-  const loadTrending = useCallback(async (searchTopic = "") => {
+  const loadTrending = useCallback(async (searchTopic = "", refresh = false) => {
     setLoading(true);
     setError("");
     try {
       const { data } = await axios.get(`${API_BASE}/api/trending`, {
-        params: { topic: searchTopic.trim(), limit: 20 },
+        params: { topic: searchTopic.trim(), limit: 30, timeframe, refresh },
       });
       setItems(data.items || []);
       setActiveSearch(searchTopic.trim());
@@ -51,12 +55,15 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [timeframe]);
+
+  const topics = trendingTerms(items, 2, 10);
+  const hashtags = trendingTerms(items, 1, 10);
 
   useEffect(() => {
     const timer = window.setTimeout(() => loadTrending(""), 0);
     return () => window.clearTimeout(timer);
-  }, [loadTrending]);
+  }, [loadTrending, timeframe]);
 
   const submitSearch = (event) => {
     event.preventDefault();
@@ -68,36 +75,56 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
     loadTrending(value);
   };
 
+  const refreshTerm = async (value) => {
+    const normalized = value.trim();
+    setRefreshingTerm(normalized);
+    try {
+      await loadTrending(normalized, true);
+    } finally {
+      setRefreshingTerm("");
+    }
+  };
+
   return (
     <main className="flex h-screen flex-1 min-w-0 overflow-y-auto bg-slate-950 text-slate-100">
       <aside className="w-60 shrink-0 border-r border-slate-800 bg-slate-900/70 p-4">
         <h2 className="mb-1 text-sm font-semibold text-white">Top tech topics</h2>
-        <p className="mb-4 text-[11px] text-slate-500">Choose one to find related stories.</p>
+        <p className="mb-4 text-[11px] text-slate-500">Headline trends · {timeframe}</p>
         <ol className="space-y-1.5">
-          {TOPICS.slice(0, showMoreTopics ? 10 : 5).map((item, index) => (
+          {topics.slice(0, showMoreTopics ? 10 : 5).map((item, index) => (
             <li key={item}>
-              <button type="button" onClick={() => chooseTopic(item)} className={`w-full rounded-lg px-2.5 py-2 text-left text-xs transition ${activeSearch === item ? "bg-blue-600/20 text-blue-200" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}>
-                <span className="mr-2 text-slate-500">{String(index + 1).padStart(2, "0")}</span>{item}
-              </button>
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => chooseTopic(item)} className={`min-w-0 flex-1 rounded-lg px-2.5 py-2 text-left text-xs transition ${activeSearch === item ? "bg-blue-600/20 text-blue-200" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}>
+                  <span className="mr-2 text-slate-500">{String(index + 1).padStart(2, "0")}</span>{item}
+                </button>
+                <button type="button" onClick={() => refreshTerm(item)} disabled={Boolean(refreshingTerm)} aria-label={`Refresh ${item}`} title={`Refresh ${item}`} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">
+                  <RefreshCw size={12} className={refreshingTerm === item ? "animate-spin" : ""} />
+                </button>
+              </div>
             </li>
           ))}
         </ol>
-        <button type="button" onClick={() => setShowMoreTopics((visible) => !visible)} className="mt-3 w-full rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-blue-300 hover:bg-slate-800">
+        {topics.length > 5 && <button type="button" onClick={() => setShowMoreTopics((visible) => !visible)} className="mt-3 w-full rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-blue-300 hover:bg-slate-800">
           {showMoreTopics ? "Show fewer topics" : "Show more topics"}
-        </button>
+        </button>}
 
         <div className="mt-6 border-t border-slate-800 pt-4">
           <h2 className="mb-1 text-sm font-semibold text-white">Top hashtags</h2>
-          <p className="mb-3 text-[11px] leading-relaxed text-slate-500">10 topic-fit suggestions for posts, memes, jobs, and scam awareness. Check live interest on X or Google Trends; these are not live popularity rankings.</p>
+          <p className="mb-3 text-[11px] leading-relaxed text-slate-500">Headline keywords · {timeframe}</p>
           <ul className="space-y-2">
-            {TECH_HASHTAGS.map(({ tag, use }) => {
+            {hashtags.map((term) => {
+              const tag = `#${term.replace(/\s+/g, "")}`;
               const searchTerm = encodeURIComponent(tag);
               return (
                 <li key={tag} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2">
-                  <button type="button" onClick={() => { setTopic(tag.slice(1)); loadTrending(tag.slice(1)); }} className="text-left text-xs font-medium text-cyan-300 hover:text-cyan-200">
-                    {tag}
-                  </button>
-                  <p className="mt-0.5 text-[10px] text-slate-500">{use}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <button type="button" onClick={() => { setTopic(term); loadTrending(term); }} className="text-left text-xs font-medium text-cyan-300 hover:text-cyan-200">
+                      {tag}
+                    </button>
+                    <button type="button" onClick={() => refreshTerm(term)} disabled={Boolean(refreshingTerm)} aria-label={`Refresh ${tag}`} title={`Refresh ${tag}`} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">
+                      <RefreshCw size={12} className={refreshingTerm === term ? "animate-spin" : ""} />
+                    </button>
+                  </div>
                   <div className="mt-1.5 flex gap-3 text-[10px]">
                     <a href={`https://x.com/search?q=${searchTerm}&src=typed_query&f=live`} target="_blank" rel="noreferrer" className="text-blue-300 hover:text-blue-200">Check X</a>
                     <a href={`https://trends.google.com/trends/explore?date=now%207-d&q=${searchTerm}`} target="_blank" rel="noreferrer" className="text-blue-300 hover:text-blue-200">Google Trends</a>
@@ -114,8 +141,11 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
           <div className="mb-6 flex items-start justify-between gap-3">
             <div>
               <h1 className="text-xl font-bold text-white">Trending tech topics</h1>
-              <p className="mt-1 text-xs text-slate-400">Blank search loads popular recent tech stories. Enter a topic to find related news.</p>
+              <p className="mt-1 text-xs text-slate-400">Live headline trends for the selected time window.</p>
             </div>
+            <select aria-label="Trending time window" value={timeframe} onChange={(event) => setTimeframe(event.target.value)} className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-200">
+              <option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option>
+            </select>
             <button type="button" onClick={() => loadTrending(topic)} disabled={loading} aria-label="Refresh trending stories" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-50"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
           </div>
 

@@ -10,6 +10,9 @@ from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_i
 
 CACHE_KEY = "cache:mcp:ai_news"
 CACHE_TTL_SECONDS = 3600
+TRENDING_CACHE_KEY_PREFIX = "cache:mcp:trending:"
+TRENDING_CACHE_TTL_SECONDS = 30 * 60
+TRENDING_TIME_FILTERS = {"24h": "1d", "7d": "7d", "30d": "30d"}
 PUBLISHED_NAMESPACE = "published:ai_news"
 HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
 HN_ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
@@ -40,13 +43,27 @@ _AI_KEYWORD_RE = re.compile(
 
 news_mcp = FastMCP("AI_News_MCP_Server")
 
-async def search_topic_news(topic: str, max_items: int = 12) -> list[dict[str, Any]]:
-    """Search current news for a user-provided topic through Google News RSS."""
+async def search_topic_news(
+    topic: str,
+    max_items: int = 12,
+    timeframe: str = "24h",
+    force_refresh: bool = False,
+) -> list[dict[str, Any]]:
+    """Search Google News RSS for a topic within the requested time window."""
     query = topic.strip()
     if not query or max_items <= 0:
         return []
+    time_filter = TRENDING_TIME_FILTERS.get(timeframe, TRENDING_TIME_FILTERS["24h"])
+    cache_key = f"{TRENDING_CACHE_KEY_PREFIX}{query.casefold()}:{timeframe}:{max_items}"
+    if force_refresh:
+        await redis_cache.delete_cache(cache_key)
+    else:
+        cached = await redis_cache.get_fast_cache(cache_key)
+        if cached is not None:
+            return cached
+
     feed_url = "https://news.google.com/rss/search?" + urlencode(
-        {"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+        {"q": f"{query} when:{time_filter}", "hl": "en-US", "gl": "US", "ceid": "US:en"}
     )
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
         try:
@@ -70,6 +87,10 @@ async def search_topic_news(topic: str, max_items: int = 12) -> list[dict[str, A
             "category": "ai_news",
             "topic": query,
         })
+    if items:
+        await redis_cache.set_fast_cache(
+            cache_key, items, ttl_seconds=TRENDING_CACHE_TTL_SECONDS
+        )
     return items
 
 

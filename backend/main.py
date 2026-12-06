@@ -486,18 +486,23 @@ async def preview_scraper(category: str, force_refresh: bool = False):
 async def get_trending_news(
     topic: str = Query(default="", max_length=160),
     limit: int = Query(default=12, ge=1, le=30),
+    timeframe: str = Query(default="24h", pattern="^(24h|7d|30d)$"),
+    refresh: bool = Query(default=False),
 ):
     query = topic.strip()
     if query:
-        items = await search_topic_news(query, max_items=limit)
+        items = await search_topic_news(
+            query, max_items=limit, timeframe=timeframe, force_refresh=refresh
+        )
     else:
         items = await search_topic_news(
             "technology OR cryptocurrency OR artificial intelligence OR startup",
             max_items=limit,
+            timeframe=timeframe,
         )
         if not items:
             items = await fetch_latest_ai_news(force_refresh=True, max_items=limit)
-    return {"topic": query, "items": items, "count": len(items)}
+    return {"topic": query, "timeframe": timeframe, "items": items, "count": len(items)}
 
 @app.get("/api/settings/auto-pilot", tags=["Settings"])
 async def get_auto_pilot_setting() -> dict[str, bool]:
