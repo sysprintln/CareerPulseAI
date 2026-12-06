@@ -501,8 +501,6 @@ async def get_trending_news(
             timeframe=timeframe,
             force_refresh=refresh,
         )
-        if not items:
-            items = await fetch_latest_ai_news(force_refresh=True, max_items=limit)
     return {"topic": query, "timeframe": timeframe, "items": items, "count": len(items)}
 
 @app.get("/api/settings/auto-pilot", tags=["Settings"])

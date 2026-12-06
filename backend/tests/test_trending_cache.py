@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,7 +9,10 @@ from mcp_servers import news_mcp
 
 class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
     async def test_returns_cached_topic_results_without_fetching_news(self):
-        cached_items = [{"title": "Cached topic story"}]
+        cached_items = [{
+            "title": "Cached topic story",
+            "published_at": datetime.now(timezone.utc).isoformat(),
+        }]
         with (
             patch.object(
                 news_mcp.redis_cache,
@@ -39,7 +43,7 @@ class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
             "summary": "<p>Fresh update</p>",
             "published_parsed": None,
             "updated_parsed": None,
-            "published": "",
+            "published": datetime.now(timezone.utc).isoformat(),
             "updated": "",
         }
         with (
@@ -76,6 +80,18 @@ class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result[0]["title"], "Fresh AI agents story")
         http_client.assert_called_once()
+
+    def test_filters_out_stories_outside_selected_window(self):
+        now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        stories = [
+            {"title": "Recent", "published_at": (now - timedelta(minutes=10)).isoformat()},
+            {"title": "Too old", "published_at": (now - timedelta(hours=1)).isoformat()},
+            {"title": "Unknown date", "published_at": ""},
+        ]
+
+        result = news_mcp._filter_items_to_timeframe(stories, "30m", now=now)
+
+        self.assertEqual([story["title"] for story in result], ["Recent"])
 
     def test_timeframe_filters_cover_requested_ranges(self):
         self.assertEqual(
