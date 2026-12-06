@@ -18,11 +18,11 @@ class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
             patch.object(news_mcp.httpx, "AsyncClient") as http_client,
         ):
             result = await news_mcp.search_topic_news(
-                "AI agents", max_items=30, timeframe="7d"
+                "AI agents", max_items=30, timeframe="3h"
             )
 
         self.assertEqual(result, cached_items)
-        get_cache.assert_awaited_once_with("cache:mcp:trending:ai agents:7d:30")
+        get_cache.assert_awaited_once_with("cache:mcp:trending:ai agents:3h:30")
         http_client.assert_not_called()
 
     async def test_force_refresh_deletes_cache_then_fetches_and_sets_ttl(self):
@@ -60,14 +60,14 @@ class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             result = await news_mcp.search_topic_news(
-                "AI agents", max_items=30, timeframe="7d", force_refresh=True
+                "AI agents", max_items=30, timeframe="3h", force_refresh=True
             )
 
-        key = "cache:mcp:trending:ai agents:7d:30"
+        key = "cache:mcp:trending:ai agents:3h:30"
         delete_cache.assert_awaited_once_with(key)
         get_cache.assert_not_awaited()
         query = parse_qs(urlparse(client.get.await_args.args[0]).query)
-        self.assertIn("when:7d", query["q"][0])
+        self.assertIn("when:3h", query["q"][0])
         set_cache.assert_awaited_once()
         self.assertEqual(set_cache.await_args.args[0], key)
         self.assertEqual(
@@ -76,6 +76,12 @@ class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result[0]["title"], "Fresh AI agents story")
         http_client.assert_called_once()
+
+    def test_timeframe_filters_cover_requested_ranges(self):
+        self.assertEqual(
+            news_mcp.TRENDING_TIME_FILTERS,
+            {"30m": "30m", "3h": "3h", "6h": "6h", "12h": "12h", "24h": "1d"},
+        )
 
     async def test_cache_key_is_separate_for_timeframe(self):
         with patch.object(

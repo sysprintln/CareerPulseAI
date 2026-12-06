@@ -12,7 +12,13 @@ CACHE_KEY = "cache:mcp:ai_news"
 CACHE_TTL_SECONDS = 3600
 TRENDING_CACHE_KEY_PREFIX = "cache:mcp:trending:"
 TRENDING_CACHE_TTL_SECONDS = 30 * 60
-TRENDING_TIME_FILTERS = {"24h": "1d", "7d": "7d", "30d": "30d"}
+TRENDING_TIME_FILTERS = {
+    "30m": "30m",
+    "3h": "3h",
+    "6h": "6h",
+    "12h": "12h",
+    "24h": "1d",
+}
 PUBLISHED_NAMESPACE = "published:ai_news"
 HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
 HN_ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"

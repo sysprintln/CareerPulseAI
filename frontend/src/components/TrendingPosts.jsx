@@ -39,7 +39,7 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [refreshingTerm, setRefreshingTerm] = useState("");
+  const [refreshingSection, setRefreshingSection] = useState("");
 
   const loadTrending = useCallback(async (searchTopic = "", refresh = false) => {
     setLoading(true);
@@ -75,32 +75,31 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
     loadTrending(value);
   };
 
-  const refreshTerm = async (value) => {
-    const normalized = value.trim();
-    setRefreshingTerm(normalized);
+  const refreshSection = async (section) => {
+    setRefreshingSection(section);
     try {
-      await loadTrending(normalized, true);
+      await loadTrending("", true);
     } finally {
-      setRefreshingTerm("");
+      setRefreshingSection("");
     }
   };
 
   return (
     <main className="flex h-screen flex-1 min-w-0 overflow-y-auto bg-slate-950 text-slate-100">
       <aside className="w-60 shrink-0 border-r border-slate-800 bg-slate-900/70 p-4">
-        <h2 className="mb-1 text-sm font-semibold text-white">Top tech topics</h2>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white">Top tech topics</h2>
+          <button type="button" onClick={() => refreshSection("topics")} disabled={Boolean(refreshingSection)} aria-label="Refresh top tech topics" title="Refresh all top tech topics" className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">
+            <RefreshCw size={13} className={refreshingSection === "topics" ? "animate-spin" : ""} />
+          </button>
+        </div>
         <p className="mb-4 text-[11px] text-slate-500">Headline trends · {timeframe}</p>
         <ol className="space-y-1.5">
           {topics.slice(0, showMoreTopics ? 10 : 5).map((item, index) => (
             <li key={item}>
-              <div className="flex items-center gap-1">
-                <button type="button" onClick={() => chooseTopic(item)} className={`min-w-0 flex-1 rounded-lg px-2.5 py-2 text-left text-xs transition ${activeSearch === item ? "bg-blue-600/20 text-blue-200" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}>
-                  <span className="mr-2 text-slate-500">{String(index + 1).padStart(2, "0")}</span>{item}
-                </button>
-                <button type="button" onClick={() => refreshTerm(item)} disabled={Boolean(refreshingTerm)} aria-label={`Refresh ${item}`} title={`Refresh ${item}`} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">
-                  <RefreshCw size={12} className={refreshingTerm === item ? "animate-spin" : ""} />
-                </button>
-              </div>
+              <button type="button" onClick={() => chooseTopic(item)} className={`w-full rounded-lg px-2.5 py-2 text-left text-xs transition ${activeSearch === item ? "bg-blue-600/20 text-blue-200" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}>
+                <span className="mr-2 text-slate-500">{String(index + 1).padStart(2, "0")}</span>{item}
+              </button>
             </li>
           ))}
         </ol>
@@ -109,7 +108,12 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
         </button>}
 
         <div className="mt-6 border-t border-slate-800 pt-4">
-          <h2 className="mb-1 text-sm font-semibold text-white">Top hashtags</h2>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white">Top hashtags</h2>
+            <button type="button" onClick={() => refreshSection("hashtags")} disabled={Boolean(refreshingSection)} aria-label="Refresh top hashtags" title="Refresh all top hashtags" className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">
+              <RefreshCw size={13} className={refreshingSection === "hashtags" ? "animate-spin" : ""} />
+            </button>
+          </div>
           <p className="mb-3 text-[11px] leading-relaxed text-slate-500">Headline keywords · {timeframe}</p>
           <ul className="space-y-2">
             {hashtags.map((term) => {
@@ -117,14 +121,9 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
               const searchTerm = encodeURIComponent(tag);
               return (
                 <li key={tag} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <button type="button" onClick={() => { setTopic(term); loadTrending(term); }} className="text-left text-xs font-medium text-cyan-300 hover:text-cyan-200">
-                      {tag}
-                    </button>
-                    <button type="button" onClick={() => refreshTerm(term)} disabled={Boolean(refreshingTerm)} aria-label={`Refresh ${tag}`} title={`Refresh ${tag}`} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-blue-300 disabled:opacity-50">
-                      <RefreshCw size={12} className={refreshingTerm === term ? "animate-spin" : ""} />
-                    </button>
-                  </div>
+                  <button type="button" onClick={() => { setTopic(term); loadTrending(term); }} className="text-left text-xs font-medium text-cyan-300 hover:text-cyan-200">
+                    {tag}
+                  </button>
                   <div className="mt-1.5 flex gap-3 text-[10px]">
                     <a href={`https://x.com/search?q=${searchTerm}&src=typed_query&f=live`} target="_blank" rel="noreferrer" className="text-blue-300 hover:text-blue-200">Check X</a>
                     <a href={`https://trends.google.com/trends/explore?date=now%207-d&q=${searchTerm}`} target="_blank" rel="noreferrer" className="text-blue-300 hover:text-blue-200">Google Trends</a>
@@ -144,7 +143,7 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
               <p className="mt-1 text-xs text-slate-400">Live headline trends for the selected time window.</p>
             </div>
             <select aria-label="Trending time window" value={timeframe} onChange={(event) => setTimeframe(event.target.value)} className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-200">
-              <option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option>
+              <option value="30m">Last 30 minutes</option><option value="3h">Last 3 hours</option><option value="6h">Last 6 hours</option><option value="12h">Last 12 hours</option><option value="24h">Last 24 hours</option>
             </select>
             <button type="button" onClick={() => loadTrending(topic)} disabled={loading} aria-label="Refresh trending stories" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-50"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
           </div>
