@@ -18,7 +18,7 @@ from agents import graph as graph_module
 from agents import meme_agent
 from db import vector_store
 from db.models import ContentCategory
-from mcp_servers import base_utils, reddit_publisher
+from mcp_servers import base_utils, jobs_mcp, reddit_publisher
 from services import tldr_service
 from services.meme_catalog import MEME_TEMPLATE_IDS
 from services.meme_service import _sanitize_caption_text, render_builtin_meme, render_template_meme
@@ -111,6 +111,28 @@ class SourceUtilityTests(unittest.TestCase):
             )
         self.assertEqual(result, items)
         seen.assert_awaited_once_with("https://example.com/story", "jobs")
+
+
+class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fetch_skips_jobs_already_marked_by_workflow(self):
+        job = {"url": "https://jobs.example/role", "title": "AI Engineer", "published_at": ""}
+        client_context = MagicMock()
+        client_context.__aenter__ = AsyncMock(return_value=object())
+        client_context.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch.object(jobs_mcp.httpx, "AsyncClient", return_value=client_context),
+            patch.object(jobs_mcp, "_fetch_remoteok_jobs", new=AsyncMock(return_value=[job])),
+            patch.object(jobs_mcp, "_fetch_wwr_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_jobicy_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_remotive_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp.redis_cache, "is_url_seen", new=AsyncMock(return_value=True)) as seen,
+            patch.object(jobs_mcp.redis_cache, "set_fast_cache", new=AsyncMock()),
+            patch.object(jobs_mcp.redis_cache, "is_url_seen_in_namespace", new=AsyncMock(return_value=False)) as namespace_seen,
+        ):
+            result = await jobs_mcp.fetch_ai_jobs(force_refresh=True)
+        self.assertEqual(result, [])
+        seen.assert_awaited_once_with(job["url"])
+        namespace_seen.assert_not_awaited()
 
 
 class EmbeddingUtilityTests(unittest.TestCase):

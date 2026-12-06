@@ -311,7 +311,7 @@ async def fetch_ai_jobs(
             CACHE_KEY,
             raw_jobs,
             ttl_seconds=CACHE_TTL_SECONDS,
-            seen_namespace=JOB_DEDUP_NAMESPACE,
+
         )
         logger.info("Fetched %d fresh India-focused AI jobs", len(fresh_jobs))
         return fresh_jobs[:max_items]
