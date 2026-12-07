@@ -172,7 +172,7 @@ export default function FeedbackChat({
           Reddit
         </label>
         {publishReddit && !redditConfigured && (
-          <p className="text-xs text-amber-400">Configure Reddit OAuth credentials and subreddit in backend .env before publishing.</p>
+          <p className="text-xs text-amber-400">Configure the Devvit endpoint, managed token, and subreddit before publishing.</p>
         )}
         {hasImage && (
           <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">

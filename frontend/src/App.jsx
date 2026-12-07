@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+﻿import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
 import { Target, CheckCircle2, AlertCircle, X, RefreshCw, LogOut, ListChecks, Power } from "lucide-react";
 import SidebarQueue from "./components/SidebarQueue";
@@ -118,8 +118,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshRedditStatus();
-  }, [refreshRedditStatus]);
+    if (isAuthenticated) refreshRedditStatus();
+  }, [isAuthenticated, refreshRedditStatus]);
 
   const handleSaveRedditSetup = async (event) => {
     event.preventDefault();
@@ -405,7 +405,7 @@ export default function App() {
   if (isAuthLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
-        Checking sign-in…
+        Checking sign-inâ€¦
       </div>
     );
   }
@@ -468,13 +468,13 @@ export default function App() {
           <form onSubmit={handleSaveRedditSetup} className="w-full max-w-lg space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
             <div>
               <h2 className="text-lg font-bold text-white">Configure Reddit via Devvit</h2>
-              <p className="mt-1 text-xs text-slate-400">Devvit login alone doesn’t provide these values. Create/upload/install the bridge app, then paste its managed external endpoint URL and managed token.</p>
+              <p className="mt-1 text-xs text-slate-400">Install the ai-pulse-publisher Devvit app in your target subreddit, then enter its HTTPS external endpoint, managed token, and subreddit name.</p>
             </div>
             <label className="block text-xs text-slate-300">Devvit HTTPS external endpoint
               <input required type="url" value={redditEndpoint} onChange={(event) => setRedditEndpoint(event.target.value)} placeholder="https://app-subreddit-external.devvit.net/external/submit-post" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
             </label>
             <label className="block text-xs text-slate-300">Managed token secret
-              <input required type="password" autoComplete="new-password" value={redditManagedToken} onChange={(event) => setRedditManagedToken(event.target.value)} placeholder="devvit_at_…" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+              <input required type="password" autoComplete="new-password" value={redditManagedToken} onChange={(event) => setRedditManagedToken(event.target.value)} placeholder="Devvit managed token" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
             </label>
             <label className="block text-xs text-slate-300">Target subreddit (without r/)
               <input required pattern="[A-Za-z0-9_]{2,21}" value={redditSubreddit} onChange={(event) => setRedditSubreddit(event.target.value)} placeholder="yoursubreddit" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
@@ -482,7 +482,7 @@ export default function App() {
             <p className="text-[11px] text-amber-300">The endpoint and token are saved to backend .env; the token is never returned to the browser.</p>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowRedditSetup(false)} disabled={isSavingRedditSetup} className="rounded-lg bg-slate-800 px-4 py-2 text-xs text-slate-300">Cancel</button>
-              <button type="submit" disabled={isSavingRedditSetup} className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{isSavingRedditSetup ? "Saving…" : "Save Reddit setup"}</button>
+              <button type="submit" disabled={isSavingRedditSetup} className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{isSavingRedditSetup ? "Savingâ€¦" : "Save Reddit setup"}</button>
             </div>
           </form>
         </div>
