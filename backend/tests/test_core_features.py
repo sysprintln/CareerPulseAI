@@ -21,6 +21,7 @@ from db.models import ContentCategory
 from mcp_servers import base_utils, jobs_mcp, reddit_publisher
 from services import tldr_service
 from services.meme_catalog import MEME_TEMPLATE_IDS
+from services.meme_editor import revise_meme_captions
 from services.meme_service import _sanitize_caption_text, render_builtin_meme, render_template_meme
 from services.post_processor import post_process_linkedin_text
 
@@ -227,6 +228,32 @@ class MemeRenderingTests(unittest.TestCase):
                     [],
                     [],
                 )
+
+    def test_builtin_template_can_be_revised_without_database_registration(self):
+        query = SimpleNamespace(filter_by=MagicMock(return_value=SimpleNamespace(first=MagicMock(return_value=None))))
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.__exit__.return_value = False
+        db.query.return_value = query
+        with (
+            patch("services.meme_editor.SessionLocal", return_value=db),
+            patch("services.meme_editor.GENERATED_MEMES_DIR", Path(tempfile.gettempdir()) / "meme-editor-test"),
+            patch("services.meme_editor.render_builtin_meme", return_value="assets/memes/generated/rev_test.png") as render,
+        ):
+            result = revise_meme_captions("trade_offer", "TOP", "BOTTOM")
+        render.assert_called_once()
+        self.assertEqual(render.call_args.kwargs["template_id"], "trade_offer")
+        self.assertEqual(result["web_url"], "/static/memes/generated/rev_test.png")
+
+    def test_unknown_unregistered_template_still_fails(self):
+        query = SimpleNamespace(filter_by=MagicMock(return_value=SimpleNamespace(first=MagicMock(return_value=None))))
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.__exit__.return_value = False
+        db.query.return_value = query
+        with patch("services.meme_editor.SessionLocal", return_value=db):
+            with self.assertRaisesRegex(FileNotFoundError, "not registered"):
+                revise_meme_captions("not_a_template", "TOP", "BOTTOM")
 
 
 class PublishNodeTests(unittest.IsolatedAsyncioTestCase):
