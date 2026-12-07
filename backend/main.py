@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -11,7 +12,7 @@ from urllib.parse import quote, urlencode, urlparse
 import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -31,6 +32,7 @@ from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import get_linkedin_credentials, save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news, search_topic_news
 from mcp_servers.scams_mcp import fetch_ai_scams
+from services.meme_editor import revise_meme_captions
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,39 @@ app = FastAPI(
 )
 
 # Serve generated memes and static templates directly in the browser
+GENERATED_MEMES_DIR = os.path.realpath(os.path.join("assets", "memes", "generated"))
+
+
+@app.get("/static/memes/generated/{filename}", include_in_schema=False)
+async def get_generated_meme(filename: str):
+    if not re.fullmatch(r"rev_[A-Za-z0-9]+\.png", filename):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meme not found.")
+
+    file_path = os.path.join(GENERATED_MEMES_DIR, filename)
+    if not os.path.isfile(file_path):
+        expected_url = f"/static/memes/generated/{filename}"
+        drafts = await redis_cache.get_all_pending_threads()
+        draft = next((item for item in drafts if item.get("meme_web_url") == expected_url), None)
+        if draft is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meme not found.")
+
+        try:
+            await asyncio.to_thread(
+                revise_meme_captions,
+                template_id=draft.get("meme_template_id") or "two_buttons",
+                new_top_text=draft.get("meme_top_text") or "",
+                new_bottom_text=draft.get("meme_bottom_text") or "",
+                output_path=file_path,
+            )
+        except Exception as exc:
+            logger.exception("Failed to recreate missing generated meme | filename=%s", filename)
+            raise HTTPException(status_code=500, detail="Unable to recreate meme.") from exc
+
+    if not os.path.isfile(file_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meme not found.")
+    return FileResponse(file_path, media_type="image/png")
+
+
 app.mount("/static/memes", StaticFiles(directory="assets/memes"), name="static_memes")
 
 GOOGLE_SESSION_COOKIE = "ai_pulse_session"

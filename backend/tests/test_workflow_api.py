@@ -1,5 +1,7 @@
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -150,6 +152,46 @@ class ApprovalAndDeletionApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("deleted successfully", result["message"])
         evict.assert_awaited_once_with("t")
         to_thread.assert_awaited_once_with(main._delete_draft_row_sync, db, "t")
+
+
+class GeneratedMemeApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_revision_meme_is_recreated_from_pending_draft(self):
+        filename = "rev_a68ef926d5.png"
+        draft = {
+            "meme_web_url": f"/static/memes/generated/{filename}",
+            "meme_template_id": "two_buttons",
+            "meme_top_text": "Original caption",
+            "meme_bottom_text": "Updated caption",
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / filename
+
+            def create_image(*args, **kwargs):
+                Path(kwargs["output_path"]).write_bytes(b"test png")
+
+            with (
+                patch.object(main, "GENERATED_MEMES_DIR", directory),
+                patch.object(main.redis_cache, "get_all_pending_threads", new=AsyncMock(return_value=[draft])),
+                patch.object(main.asyncio, "to_thread", new=AsyncMock(side_effect=create_image)) as render,
+            ):
+                response = await main.get_generated_meme(filename)
+
+            self.assertTrue(target.is_file())
+            self.assertEqual(response.path, str(target))
+            render.assert_awaited_once()
+            self.assertEqual(render.await_args.kwargs["template_id"], "two_buttons")
+            self.assertEqual(render.await_args.kwargs["new_top_text"], "Original caption")
+
+    async def test_missing_revision_meme_without_draft_returns_404(self):
+        with (
+            patch.object(main, "GENERATED_MEMES_DIR", "missing-test-assets"),
+            patch.object(main.redis_cache, "get_all_pending_threads", new=AsyncMock(return_value=[])) as drafts,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await main.get_generated_meme("rev_missing123.png")
+        self.assertEqual(raised.exception.status_code, status.HTTP_404_NOT_FOUND)
+        drafts.assert_awaited_once()
 
 
 class MediaApiTests(unittest.IsolatedAsyncioTestCase):

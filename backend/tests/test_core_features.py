@@ -115,6 +115,64 @@ class SourceUtilityTests(unittest.TestCase):
 
 
 class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_himalayas_keeps_ai_roles_for_india_and_drops_restricted_locations(self):
+        payload = {
+            "jobs": [
+                {
+                    "title": "Machine Learning Engineer",
+                    "companyName": "India AI Co",
+                    "locationRestrictions": ["India"],
+                    "applicationLink": "https://jobs.example/india-ml",
+                    "categories": ["Machine Learning"],
+                    "pubDate": 1735779845,
+                },
+                {
+                    "title": "AI Researcher",
+                    "companyName": "US Co",
+                    "locationRestrictions": ["United States"],
+                    "applicationLink": "https://jobs.example/us-ai",
+                    "categories": ["Research"],
+                },
+            ]
+        }
+        response = SimpleNamespace(raise_for_status=MagicMock(), json=MagicMock(return_value=payload))
+        client = SimpleNamespace(get=AsyncMock(return_value=response))
+
+        jobs = await jobs_mcp._fetch_himalayas_jobs(client)
+
+        self.assertEqual([job["url"] for job in jobs], ["https://jobs.example/india-ml"])
+        self.assertEqual(jobs[0]["source"], "Himalayas")
+        self.assertEqual(jobs[0]["location"], "India")
+
+    async def test_arbeitnow_matches_ai_title_or_tags_and_requires_eligible_location(self):
+        payload = {
+            "data": [
+                {
+                    "title": "AI Engineer",
+                    "company_name": "Remote AI",
+                    "location": "Remote worldwide",
+                    "tags": ["AI"],
+                    "url": "https://jobs.example/remote-ai",
+                    "description": "Build products.",
+                },
+                {
+                    "title": "Product Manager",
+                    "company_name": "Berlin Co",
+                    "location": "Berlin",
+                    "tags": ["Product"],
+                    "url": "https://jobs.example/berlin-product",
+                    "description": "The company uses AI tools.",
+                },
+            ]
+        }
+        response = SimpleNamespace(raise_for_status=MagicMock(), json=MagicMock(return_value=payload))
+        client = SimpleNamespace(get=AsyncMock(return_value=response))
+
+        jobs = await jobs_mcp._fetch_arbeitnow_jobs(client)
+
+        self.assertEqual([job["url"] for job in jobs], ["https://jobs.example/remote-ai"])
+        self.assertEqual(jobs[0]["source"], "Arbeitnow")
+
     async def test_fetch_skips_jobs_already_marked_by_workflow(self):
         job = {"url": "https://jobs.example/role", "title": "AI Engineer", "published_at": ""}
         client_context = MagicMock()
@@ -126,6 +184,8 @@ class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(jobs_mcp, "_fetch_wwr_jobs", new=AsyncMock(return_value=[])),
             patch.object(jobs_mcp, "_fetch_jobicy_jobs", new=AsyncMock(return_value=[])),
             patch.object(jobs_mcp, "_fetch_remotive_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_himalayas_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_arbeitnow_jobs", new=AsyncMock(return_value=[])),
             patch.object(jobs_mcp.redis_cache, "is_url_seen", new=AsyncMock(return_value=True)) as seen,
             patch.object(jobs_mcp.redis_cache, "set_fast_cache", new=AsyncMock()),
             patch.object(jobs_mcp.redis_cache, "is_url_seen_in_namespace", new=AsyncMock(return_value=False)) as namespace_seen,

@@ -30,7 +30,6 @@ export default function SidebarQueue({
   activeDraft,
   setActiveDraft,
   onTriggerNew,
-  onFeedback,
   fetchPending,
   isGenerating = false,
   redisLatency = 1.2,
@@ -113,10 +112,6 @@ export default function SidebarQueue({
 
       if (activeDraft?.thread_id === threadId && typeof setActiveDraft === "function") {
         setActiveDraft(null);
-      }
-
-      if (typeof onFeedback === "function") {
-        onFeedback(`remove draft ${threadId}`);
       }
 
       setDeleteModal({
