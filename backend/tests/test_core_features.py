@@ -120,6 +120,13 @@ class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(title=title):
                 self.assertRegex(title, jobs_mcp._AI_JOB_KEYWORD_RE)
 
+    async def test_location_priority_and_pakistan_exclusion(self):
+        locations = ["Gulf / UAE", "New York, United States", "Toronto, Canada", "Berlin, Europe", "Sydney, Australia", "Bengaluru, India"]
+        ranks = [jobs_mcp._location_priority({"location": location}) for location in locations]
+        self.assertEqual(ranks, [5, 4, 3, 2, 1, 0])
+        self.assertEqual(jobs_mcp._location_priority({"location": "Pakistan, Remote"}), 999)
+        self.assertEqual(jobs_mcp._location_priority({"location": "Remote worldwide", "remote": True}), 6)
+
     async def test_himalayas_keeps_ai_roles_for_india_and_drops_restricted_locations(self):
         payload = {
             "jobs": [

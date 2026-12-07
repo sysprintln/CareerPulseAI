@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from cache.redis_client import redis_cache
 from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items, normalize_published_at
 
-CACHE_KEY = "cache:mcp:ai_jobs:remote-first:v2"
+CACHE_KEY = "cache:mcp:ai_jobs:location-priority:v3"
 CACHE_TTL_SECONDS = 7200
 JOB_DEDUP_NAMESPACE = "published:ai_jobs"
 REMOTEOK_AI_URL = "https://remoteok.com/api?tags=ai,machine-learning,llm"
@@ -42,6 +42,18 @@ VISA_NOT_SPONSORED_RE = re.compile(
     re.IGNORECASE,
 )
 REMOTE_JOB_SOURCES = {"RemoteOK", "WeWorkRemotely", "Jobicy", "Remotive", "Himalayas"}
+PAKISTAN_LOCATION_RE = re.compile(
+    r"\b(pakistan|pakistani|islamabad|karachi|lahore|rawalpindi|faisalabad)\b",
+    re.IGNORECASE,
+)
+LOCATION_PRIORITY_PATTERNS = (
+    re.compile(r"\b(india|indian|bengaluru|bangalore|mumbai|new delhi|delhi|gurugram|gurgaon|hyderabad|pune|chennai|kolkata|noida|ahmedabad|jaipur|kochi)\b", re.IGNORECASE),
+    re.compile(r"\b(australia|australian|sydney|melbourne|brisbane|perth|adelaide)\b", re.IGNORECASE),
+    re.compile(r"\b(europe|european|eu|united kingdom|uk|britain|england|scotland|ireland|france|germany|spain|italy|netherlands|sweden|norway|denmark|finland|poland|portugal|switzerland|austria|belgium|greece|romania|czechia|hungary|ukraine)\b", re.IGNORECASE),
+    re.compile(r"\b(canada|canadian|toronto|vancouver|montreal|ottawa|calgary)\b", re.IGNORECASE),
+    re.compile(r"\b(united states|usa|u\.s\.a\.|u\.s\.|us|american|new york|california|texas|seattle|boston|chicago)\b", re.IGNORECASE),
+    re.compile(r"\b(gulf|gcc|uae|united arab emirates|dubai|abu dhabi|saudi arabia|saudi|qatar|doha|kuwait|bahrain|oman|muscat)\b", re.IGNORECASE),
+)
 
 AI_JOB_KEYWORDS = (
     "ai",
@@ -64,8 +76,24 @@ _AI_JOB_KEYWORD_RE = re.compile(
 )
 
 
+def _location_priority(job: dict[str, Any]) -> int:
+    """Return configured country-region rank; unrestricted remote roles rank after regions."""
+    context = " ".join(
+        str(value or "")
+        for value in (job.get("location"), job.get("title"), job.get("summary"), job.get("tags"))
+    )
+    if PAKISTAN_LOCATION_RE.search(context):
+        return 999
+    for rank, pattern in enumerate(LOCATION_PRIORITY_PATTERNS):
+        if pattern.search(context):
+            return rank
+    if job.get("remote") or WORLDWIDE_REMOTE_RE.search(context):
+        return len(LOCATION_PRIORITY_PATTERNS)
+    return len(LOCATION_PRIORITY_PATTERNS) + 1
+
+
 def _annotate_job(job: dict[str, Any]) -> dict[str, Any]:
-    """Add remote-priority and explicit visa-sponsorship metadata to a job."""
+    """Add remote status, location rank, and explicit visa-sponsorship metadata."""
     context = " ".join(
         str(value or "")
         for value in (job.get("title"), job.get("summary"), job.get("location"), job.get("tags"))
@@ -244,7 +272,7 @@ async def _fetch_jobicy_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
             "title": title,
             "company": company,
             "role": title,
-            "location": location or ("India" if is_india else "Remote, worldwide"),
+            "location": location or ("India" if is_india else "Remote (location unrestricted)"),
             "salary": (job.get("salary") or "Remote / Competitive"),
             "tags": tags if isinstance(tags, list) else [],
             "url": (job.get("url") or "").strip(),
@@ -296,7 +324,7 @@ async def _fetch_remotive_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]
                 "title": title,
                 "company": company,
                 "role": title,
-                "location": location or ("India" if is_india else "Remote, worldwide"),
+                "location": location or ("India" if is_india else "Remote (location unrestricted)"),
                 "salary": (job.get("salary") or "Remote / Competitive"),
                 "tags": tags if isinstance(tags, list) else [],
                 "url": (job.get("url") or "").strip(),
@@ -391,7 +419,7 @@ async def _fetch_arbeitnow_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
         jobs.append({
             "source": "Arbeitnow", "title": title,
             "company": str(job.get("company_name") or "").strip(), "role": title,
-            "location": location or ("India" if is_india else "Remote, worldwide"),
+            "location": location or ("India" if is_india else "Remote (location unrestricted)"),
             "salary": "Remote / Competitive", "tags": [str(tag) for tag in tags[:8]],
             "url": url, "summary": f"Location: {location or 'Location not stated'}. {description}".strip(),
             "remote": bool(job.get("remote")),
@@ -446,9 +474,11 @@ async def fetch_ai_jobs(
         raw_jobs: list[dict[str, Any]] = [job for source_batch in source_jobs for job in source_batch]
         for job in raw_jobs:
             _annotate_job(job)
+        raw_jobs = [job for job in raw_jobs if _location_priority(job) < 999]
         raw_jobs.sort(
             key=lambda job: (
                 not job.get("remote", False),
+                _location_priority(job),
                 job.get("india_priority", 1),
             ),
         )
