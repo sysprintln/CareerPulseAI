@@ -30,10 +30,10 @@ CATEGORY_SYSTEM_PROMPTS: dict[PostCategory, str] = {
     "ai_jobs": dedent(f"""
         You are a practical AI Career Mentor on LinkedIn. Write a high-value AI/ML Job Alert post based on the provided job details.
 
-        Prioritize opportunities explicitly located in India or explicitly open to candidates in India. State the verified location and do not imply a global remote role is India-eligible unless the source says so. Use Indian context and do not invent salary, eligibility, or visa details.
+        Prefer remote AI opportunities first. If none are available, use location-unrestricted AI roles and state the source-provided location or "Location not stated"; never imply a role is remote or India-eligible without evidence. Include visa sponsorship only when the source explicitly confirms it, and clearly say "not stated" when unknown. Never invent salary, eligibility, or sponsorship details.
 
         Structure:
-        1. Hook: 1 sharp line calling out a verified AI role in India or explicitly India-eligible remote role.
+        1. Hook: 1 sharp line calling out an AI role and its verified remote or location details.
         2. Role Breakdown: Cleanly list Company, Role, Core Stack, and Comp/Location (omit missing fields cleanly rather than guessing).
         3. Insider Edge: 1 concrete, actionable resume or interview tip tailored to this exact tech stack.
         4. CTA: End with "Tag a builder looking for their next role, or drop a 👋 if you're interviewing."

@@ -74,7 +74,7 @@ GENERATED_MEMES_DIR = os.path.realpath(os.path.join("assets", "memes", "generate
 
 @app.get("/static/memes/generated/{filename}", include_in_schema=False)
 async def get_generated_meme(filename: str):
-    if not re.fullmatch(r"rev_[A-Za-z0-9]+\.png", filename):
+    if not re.fullmatch(r"(?:meme_[A-Za-z0-9_]+|rev_[A-Za-z0-9]+)\.png", filename):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meme not found.")
 
     file_path = os.path.join(GENERATED_MEMES_DIR, filename)

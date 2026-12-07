@@ -183,6 +183,33 @@ class GeneratedMemeApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(render.await_args.kwargs["template_id"], "two_buttons")
             self.assertEqual(render.await_args.kwargs["new_top_text"], "Original caption")
 
+    async def test_missing_generated_meme_is_recreated_from_pending_draft(self):
+        filename = "meme_ai_scam_26335773_0b49c3.png"
+        draft = {
+            "meme_web_url": f"/static/memes/generated/{filename}",
+            "meme_template_id": "expanding_brain",
+            "meme_top_text": "Before",
+            "meme_bottom_text": "After",
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / filename
+
+            def create_image(*args, **kwargs):
+                Path(kwargs["output_path"]).write_bytes(b"test png")
+
+            with (
+                patch.object(main, "GENERATED_MEMES_DIR", directory),
+                patch.object(main.redis_cache, "get_all_pending_threads", new=AsyncMock(return_value=[draft])),
+                patch.object(main.asyncio, "to_thread", new=AsyncMock(side_effect=create_image)) as render,
+            ):
+                response = await main.get_generated_meme(filename)
+
+            self.assertTrue(target.is_file())
+            self.assertEqual(response.path, str(target))
+            render.assert_awaited_once()
+            self.assertEqual(render.await_args.kwargs["template_id"], "expanding_brain")
+
     async def test_missing_revision_meme_without_draft_returns_404(self):
         with (
             patch.object(main, "GENERATED_MEMES_DIR", "missing-test-assets"),

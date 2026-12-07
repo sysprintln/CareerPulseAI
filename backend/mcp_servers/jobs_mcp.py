@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from cache.redis_client import redis_cache
 from mcp_servers.base_utils import clean_html_to_text, filter_and_cache_unseen_items, normalize_published_at
 
-CACHE_KEY = "cache:mcp:ai_jobs:india:v1"
+CACHE_KEY = "cache:mcp:ai_jobs:remote-first:v2"
 CACHE_TTL_SECONDS = 7200
 JOB_DEDUP_NAMESPACE = "published:ai_jobs"
 REMOTEOK_AI_URL = "https://remoteok.com/api?tags=ai,machine-learning,llm"
@@ -28,14 +28,27 @@ INDIA_LOCATION_RE = re.compile(
     re.IGNORECASE,
 )
 WORLDWIDE_REMOTE_RE = re.compile(
-    r"\b(worldwide|anywhere|global remote|remote - global|remote worldwide)\b",
+    r"\b(worldwide|anywhere|global remote|remote - global|remote worldwide|remote)\b",
     re.IGNORECASE,
 )
+VISA_SPONSORSHIP_RE = re.compile(
+    r"\b(visa sponsorship|sponsorship available|sponsor(?:s|ing)? (?:a )?visa|"
+    r"will sponsor|visa support|h-?1b sponsorship)\b",
+    re.IGNORECASE,
+)
+VISA_NOT_SPONSORED_RE = re.compile(
+    r"\b(?:does not|do not|will not|cannot|can't|unable to) sponsor(?:s|ing)?\b|"
+    r"\bno visa sponsorship\b|\bvisa sponsorship is not available\b",
+    re.IGNORECASE,
+)
+REMOTE_JOB_SOURCES = {"RemoteOK", "WeWorkRemotely", "Jobicy", "Remotive", "Himalayas"}
 
 AI_JOB_KEYWORDS = (
     "ai",
     "ml",
     "machine learning",
+    "data science",
+    "data scientist",
     "llm",
     "genai",
     "nlp",
@@ -49,6 +62,29 @@ _AI_JOB_KEYWORD_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(kw) for kw in AI_JOB_KEYWORDS) + r")\b",
     re.IGNORECASE,
 )
+
+
+def _annotate_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Add remote-priority and explicit visa-sponsorship metadata to a job."""
+    context = " ".join(
+        str(value or "")
+        for value in (job.get("title"), job.get("summary"), job.get("location"), job.get("tags"))
+    )
+    visa_context = f"{context} {job.pop('_visa_text', '')}"
+    if VISA_NOT_SPONSORED_RE.search(visa_context):
+        sponsorship = "no"
+    elif VISA_SPONSORSHIP_RE.search(visa_context):
+        sponsorship = "yes"
+    else:
+        sponsorship = "not stated"
+
+    source = str(job.get("source") or "")
+    remote = bool(job.get("remote")) or source in REMOTE_JOB_SOURCES or bool(WORLDWIDE_REMOTE_RE.search(context))
+    job["remote"] = remote
+    job["visa_sponsorship"] = sponsorship
+    job["summary"] = f"{job.get('summary', '').strip()} Visa sponsorship: {sponsorship}.".strip()
+    return job
+
 
 jobs_mcp = FastMCP("AI_Jobs_MCP_Server")
 logger = logging.getLogger(__name__)
@@ -95,9 +131,7 @@ async def _fetch_remoteok_jobs(
         location_context = f"{location} {title} {summary} {' '.join(map(str, safe_tags))}"
         is_india = bool(INDIA_LOCATION_RE.search(location_context))
         is_worldwide_remote = bool(WORLDWIDE_REMOTE_RE.search(location_context))
-        if not is_india and not is_worldwide_remote:
-            continue
-        verified_location = location or ("India" if is_india else "Remote, worldwide")
+        verified_location = location or ("India" if is_india else "Remote (location unrestricted)")
         summary = f"Location: {verified_location}. {summary}".strip()
 
         jobs.append(
@@ -111,6 +145,7 @@ async def _fetch_remoteok_jobs(
                 "tags": safe_tags,
                 "url": (job.get("url") or job.get("apply_url") or "").strip(),
                 "summary": summary,
+                "_visa_text": f"{title} {location} {clean_html_to_text(job.get('description', ''), max_chars=4000)}",
                 "published_at": normalize_published_at(job.get("date") or job.get("epoch") or job.get("created_at")),
                 "category": "ai_jobs",
                 "india_priority": 0 if is_india else 1,
@@ -143,8 +178,6 @@ async def _fetch_wwr_jobs(
             continue
         is_india = bool(INDIA_LOCATION_RE.search(f"{title} {desc}"))
         is_worldwide_remote = bool(WORLDWIDE_REMOTE_RE.search(f"{title} {desc}"))
-        if not is_india and not is_worldwide_remote:
-            continue
 
         if ":" in title:
             company, role = [part.strip() for part in title.split(":", 1)]
@@ -167,6 +200,7 @@ async def _fetch_wwr_jobs(
                 "tags": ["Remote", "AI"],
                 "url": (entry.get("link") or "").strip(),
                 "summary": desc,
+                "_visa_text": f"{title} {clean_html_to_text(raw_desc, max_chars=4000)}",
                 "published_at": normalize_published_at(entry.get("published_parsed") or entry.get("updated_parsed") or entry.get("published") or entry.get("updated")),
                 "category": "ai_jobs",
                 "india_priority": 0 if is_india else 1,
@@ -191,7 +225,7 @@ async def _fetch_jobicy_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
         title = (job.get("jobTitle") or "").strip()
         company = (job.get("companyName") or "").strip()
         description = clean_html_to_text(
-            job.get("jobDescription") or job.get("jobExcerpt") or "", max_chars=800
+            job.get("jobDescription") or job.get("jobExcerpt") or "", max_chars=2400
         )
         location = str(job.get("jobGeo") or "").strip()
         tags = job.get("jobIndustry") or []
@@ -204,8 +238,6 @@ async def _fetch_jobicy_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
         is_worldwide = bool(WORLDWIDE_REMOTE_RE.search(location)) or bool(
             re.search(r"\banywhere\b", location, re.IGNORECASE)
         )
-        if not is_india and not is_worldwide:
-            continue
 
         jobs.append({
             "source": "Jobicy",
@@ -216,7 +248,8 @@ async def _fetch_jobicy_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
             "salary": (job.get("salary") or "Remote / Competitive"),
             "tags": tags if isinstance(tags, list) else [],
             "url": (job.get("url") or "").strip(),
-            "summary": f"Location: {location}. {description}".strip(),
+            "summary": f"Location: {location or 'Location not stated'}. {description}".strip(),
+            "_visa_text": f"{title} {location} {description}",
             "published_at": normalize_published_at(job.get("pubDate") or job.get("datePosted")),
             "category": "ai_jobs",
             "india_priority": 0 if is_india else 1,
@@ -245,7 +278,7 @@ async def _fetch_remotive_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]
         for job in (payload.get("jobs") or []) if isinstance(payload, dict) else []:
             title = (job.get("title") or "").strip()
             company = (job.get("company_name") or "").strip()
-            description = clean_html_to_text(job.get("description") or "", max_chars=800)
+            description = clean_html_to_text(job.get("description") or "", max_chars=2400)
             location = (job.get("candidate_required_location") or "").strip()
             tags = job.get("tags") or []
             tag_text = " ".join(map(str, tags)) if isinstance(tags, list) else str(tags)
@@ -257,8 +290,6 @@ async def _fetch_remotive_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]
             is_worldwide = bool(WORLDWIDE_REMOTE_RE.search(location)) or bool(
                 re.search(r"\banywhere\b", location, re.IGNORECASE)
             )
-            if not is_india and not is_worldwide:
-                continue
 
             jobs.append({
                 "source": "Remotive",
@@ -269,7 +300,8 @@ async def _fetch_remotive_jobs(client: httpx.AsyncClient) -> list[dict[str, Any]
                 "salary": (job.get("salary") or "Remote / Competitive"),
                 "tags": tags if isinstance(tags, list) else [],
                 "url": (job.get("url") or "").strip(),
-                "summary": f"Location: {location}. {description}".strip(),
+                "summary": f"Location: {location or 'Location not stated'}. {description}".strip(),
+                "_visa_text": f"{title} {location} {description}",
                 "published_at": normalize_published_at(job.get("publication_date")),
                 "category": "ai_jobs",
                 "india_priority": 0 if is_india else 1,
@@ -292,7 +324,7 @@ async def _fetch_himalayas_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
     for job in records:
         title = str(job.get("title") or "").strip()
         excerpt = clean_html_to_text(job.get("excerpt") or "", max_chars=600)
-        description = clean_html_to_text(job.get("description") or "", max_chars=800)
+        description = clean_html_to_text(job.get("description") or "", max_chars=2400)
         categories = job.get("categories") or []
         parent_categories = job.get("parentCategories") or []
         category_text = " ".join(map(str, [*categories, *parent_categories]))
@@ -304,14 +336,12 @@ async def _fetch_himalayas_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
         location_context = f"{restriction_text} {excerpt}"
         is_india = bool(INDIA_LOCATION_RE.search(location_context))
         is_worldwide = bool(WORLDWIDE_REMOTE_RE.search(location_context))
-        if restrictions and not is_india and not is_worldwide:
-            continue
-
         location = (
             restriction_text if is_india and restriction_text
             else "India-eligible remote" if is_india
             else "Remote, worldwide" if is_worldwide
-            else "Remote (no country restrictions listed)"
+            else ", ".join(map(str, restrictions)) if restrictions
+            else "Remote (location unrestricted)"
         )
         url = str(job.get("applicationLink") or job.get("guid") or "").strip()
         if not url:
@@ -324,6 +354,7 @@ async def _fetch_himalayas_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
             "location": location, "salary": salary.strip(),
             "tags": [str(value) for value in [*categories, *parent_categories][:8]],
             "url": url, "summary": f"Location: {location}. {excerpt or description}".strip(),
+            "_visa_text": f"{excerpt} {description}",
             "published_at": normalize_published_at(job.get("pubDate")),
             "category": "ai_jobs", "india_priority": 0 if is_india else 1,
         })
@@ -344,7 +375,7 @@ async def _fetch_arbeitnow_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
     records = payload.get("data", []) if isinstance(payload, dict) else []
     for job in records:
         title = str(job.get("title") or "").strip()
-        description = clean_html_to_text(job.get("description") or "", max_chars=800)
+        description = clean_html_to_text(job.get("description") or "", max_chars=2400)
         tags = job.get("tags") or []
         if not title or not _AI_JOB_KEYWORD_RE.search(f"{title} {' '.join(map(str, tags))}"):
             continue
@@ -353,8 +384,6 @@ async def _fetch_arbeitnow_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
         location_context = location
         is_india = bool(INDIA_LOCATION_RE.search(location_context))
         is_worldwide = bool(WORLDWIDE_REMOTE_RE.search(location_context))
-        if not is_india and not is_worldwide:
-            continue
 
         url = str(job.get("url") or "").strip()
         if not url:
@@ -364,7 +393,9 @@ async def _fetch_arbeitnow_jobs(client: httpx.AsyncClient) -> list[dict[str, Any
             "company": str(job.get("company_name") or "").strip(), "role": title,
             "location": location or ("India" if is_india else "Remote, worldwide"),
             "salary": "Remote / Competitive", "tags": [str(tag) for tag in tags[:8]],
-            "url": url, "summary": f"Location: {location}. {description}".strip(),
+            "url": url, "summary": f"Location: {location or 'Location not stated'}. {description}".strip(),
+            "remote": bool(job.get("remote")),
+            "_visa_text": description,
             "published_at": normalize_published_at(job.get("created_at")),
             "category": "ai_jobs", "india_priority": 0 if is_india else 1,
         })
@@ -413,17 +444,30 @@ async def fetch_ai_jobs(
                 source_jobs.append(result)
 
         raw_jobs: list[dict[str, Any]] = [job for source_batch in source_jobs for job in source_batch]
-        raw_jobs.sort(key=lambda job: job.get("india_priority", 1))
+        for job in raw_jobs:
+            _annotate_job(job)
+        raw_jobs.sort(
+            key=lambda job: (
+                not job.get("remote", False),
+                job.get("india_priority", 1),
+            ),
+        )
         for job in raw_jobs:
             job.pop("india_priority", None)
         fresh_jobs = await filter_and_cache_unseen_items(
             CACHE_KEY,
             raw_jobs,
             ttl_seconds=CACHE_TTL_SECONDS,
-
         )
-        logger.info("Fetched %d fresh India-focused AI jobs", len(fresh_jobs))
-        return fresh_jobs[:max_items]
+        remote_jobs = [job for job in fresh_jobs if job.get("remote")]
+        selected_jobs = remote_jobs if remote_jobs else fresh_jobs
+        logger.info(
+            "Fetched %d fresh AI jobs (%d remote; using %s tier)",
+            len(fresh_jobs),
+            len(remote_jobs),
+            "remote" if remote_jobs else "location-unrestricted fallback",
+        )
+        return selected_jobs[:max_items]
     except Exception:
         logger.exception("AI jobs scraper failed")
         return []

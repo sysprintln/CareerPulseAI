@@ -115,6 +115,11 @@ class SourceUtilityTests(unittest.TestCase):
 
 
 class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_job_keywords_include_data_science_and_data_scientist_roles(self):
+        for title in ("Data Science Analyst", "Senior Data Scientist", "Machine Learning Scientist"):
+            with self.subTest(title=title):
+                self.assertRegex(title, jobs_mcp._AI_JOB_KEYWORD_RE)
+
     async def test_himalayas_keeps_ai_roles_for_india_and_drops_restricted_locations(self):
         payload = {
             "jobs": [
@@ -140,9 +145,13 @@ class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
 
         jobs = await jobs_mcp._fetch_himalayas_jobs(client)
 
-        self.assertEqual([job["url"] for job in jobs], ["https://jobs.example/india-ml"])
+        self.assertEqual(
+            [job["url"] for job in jobs],
+            ["https://jobs.example/india-ml", "https://jobs.example/us-ai"],
+        )
         self.assertEqual(jobs[0]["source"], "Himalayas")
         self.assertEqual(jobs[0]["location"], "India")
+        self.assertEqual(jobs[1]["location"], "United States")
 
     async def test_arbeitnow_matches_ai_title_or_tags_and_requires_eligible_location(self):
         payload = {
@@ -172,6 +181,53 @@ class JobFeedDedupTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([job["url"] for job in jobs], ["https://jobs.example/remote-ai"])
         self.assertEqual(jobs[0]["source"], "Arbeitnow")
+
+    async def test_remote_jobs_are_selected_first_with_location_fallback(self):
+        remote = {"url": "https://jobs.example/remote", "source": "Remotive", "title": "AI Engineer", "published_at": ""}
+        local = {"url": "https://jobs.example/onsite", "source": "Other", "title": "ML Engineer", "published_at": "", "location": "New York"}
+        client_context = MagicMock()
+        client_context.__aenter__ = AsyncMock(return_value=object())
+        client_context.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch.object(jobs_mcp.httpx, "AsyncClient", return_value=client_context),
+            patch.object(jobs_mcp, "_fetch_remoteok_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_wwr_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_jobicy_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_remotive_jobs", new=AsyncMock(return_value=[remote, local])),
+            patch.object(jobs_mcp, "_fetch_himalayas_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_arbeitnow_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "filter_and_cache_unseen_items", new=AsyncMock(side_effect=lambda _key, items, **_kwargs: items)),
+        ):
+            result = await jobs_mcp.fetch_ai_jobs(force_refresh=True)
+        self.assertEqual([job["url"] for job in result], [remote["url"]])
+        self.assertTrue(result[0]["remote"])
+
+    async def test_location_unrestricted_fallback_when_no_remote_jobs(self):
+        onsite = {"url": "https://jobs.example/onsite", "source": "Other", "title": "ML Engineer", "published_at": "", "location": "New York"}
+        client_context = MagicMock()
+        client_context.__aenter__ = AsyncMock(return_value=object())
+        client_context.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch.object(jobs_mcp.httpx, "AsyncClient", return_value=client_context),
+            patch.object(jobs_mcp, "_fetch_remoteok_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_wwr_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_jobicy_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_remotive_jobs", new=AsyncMock(return_value=[onsite])),
+            patch.object(jobs_mcp, "_fetch_himalayas_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "_fetch_arbeitnow_jobs", new=AsyncMock(return_value=[])),
+            patch.object(jobs_mcp, "filter_and_cache_unseen_items", new=AsyncMock(side_effect=lambda _key, items, **_kwargs: items)),
+        ):
+            result = await jobs_mcp.fetch_ai_jobs(force_refresh=True)
+        self.assertEqual([job["url"] for job in result], [onsite["url"]])
+        self.assertFalse(result[0]["remote"])
+
+    async def test_visa_sponsorship_is_explicitly_classified(self):
+        confirmed = jobs_mcp._annotate_job({"source": "Other", "title": "AI Engineer", "summary": "Visa sponsorship available."})
+        denied = jobs_mcp._annotate_job({"source": "Other", "title": "AI Engineer", "summary": "We do not sponsor visas."})
+        unknown = jobs_mcp._annotate_job({"source": "Other", "title": "AI Engineer", "summary": "Role details."})
+        self.assertEqual(confirmed["visa_sponsorship"], "yes")
+        self.assertEqual(denied["visa_sponsorship"], "no")
+        self.assertEqual(unknown["visa_sponsorship"], "not stated")
 
     async def test_fetch_skips_jobs_already_marked_by_workflow(self):
         job = {"url": "https://jobs.example/role", "title": "AI Engineer", "published_at": ""}
