@@ -7,6 +7,7 @@ import FeedbackChat from "./components/FeedbackChat";
 import MemeTemplateEditor from "./components/MemeTemplateEditor";
 import PublishedPosts from "./components/PublishedPosts";
 import TrendingPosts from "./components/TrendingPosts";
+import PostAnalytics from "./components/PostAnalytics";
 import { API_BASE } from "./api";
 
 axios.defaults.withCredentials = true;
@@ -562,9 +563,10 @@ export default function App() {
         <button type="button" onClick={() => setActiveTab("drafts")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "drafts" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Drafts</button>
         <button type="button" onClick={() => setActiveTab("published")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "published" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Published</button>
         <button type="button" onClick={() => setActiveTab("trending")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "trending" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Trending</button>
+        <button type="button" onClick={() => setActiveTab("analytics")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "analytics" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Analytics</button>
       </aside>
 
-      {activeTab === "published" ? <PublishedPosts /> : activeTab === "trending" ? <TrendingPosts onGenerate={handleTriggerNew} isGenerating={isGenerating} /> : <>
+      {activeTab === "published" ? <PublishedPosts /> : activeTab === "trending" ? <TrendingPosts onGenerate={handleTriggerNew} isGenerating={isGenerating} /> : activeTab === "analytics" ? <PostAnalytics /> : <>
       <SidebarQueue
         drafts={drafts}
         selectedCategory={selectedCategory}

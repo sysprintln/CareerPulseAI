@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 from urllib.parse import quote, urlencode, urlparse
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from logging_config import configure_library_warning_filters, configure_logging
@@ -628,6 +629,50 @@ def _list_published_posts_sync(platform: str, page: int, page_size: int) -> dict
                 "published_at": (post.updated_at or post.created_at).isoformat(),
             })
         return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": (total + page_size - 1) // page_size}
+
+
+def _aggregate_published_analytics(rows: list[Any]) -> dict[str, Any]:
+    """Convert grouped database rows into chronological daily/category totals."""
+    by_date: dict[str, dict[str, int]] = {}
+    for row in rows:
+        raw_date, raw_category, count = row
+        date_key = raw_date.isoformat() if hasattr(raw_date, "isoformat") else str(raw_date)
+        category = raw_category.value if hasattr(raw_category, "value") else str(raw_category)
+        by_date.setdefault(date_key, {})[category] = int(count)
+
+    categories = [category.value for category in ContentCategory]
+    dates = [
+        {
+            "date": date_key,
+            "total": sum(category_counts.values()),
+            "categories": {category: category_counts.get(category, 0) for category in categories},
+        }
+        for date_key, category_counts in sorted(by_date.items())
+    ]
+    totals = {
+        category: sum(item["categories"][category] for item in dates)
+        for category in categories
+    }
+    return {"dates": dates, "totals": totals, "total": sum(totals.values())}
+
+
+def _published_analytics_sync(days: int) -> dict[str, Any]:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    with SessionLocal() as db:
+        rows = (
+            db.query(func.date(Post.updated_at), Post.category, func.count(Post.id))
+            .filter(Post.status == PostStatus.PUBLISHED, Post.updated_at >= cutoff)
+            .group_by(func.date(Post.updated_at), Post.category)
+            .order_by(func.date(Post.updated_at))
+            .all()
+        )
+    return _aggregate_published_analytics(rows)
+
+
+@app.get("/api/posts/analytics", tags=["Published Posts"])
+async def published_post_analytics(days: int = Query(default=30, ge=1, le=365)):
+    analytics = await asyncio.to_thread(_published_analytics_sync, days)
+    return {"days": days, **analytics}
 
 
 @app.get("/api/posts/published", tags=["Published Posts"])

@@ -154,6 +154,21 @@ class ApprovalAndDeletionApiTests(unittest.IsolatedAsyncioTestCase):
         to_thread.assert_awaited_once_with(main._delete_draft_row_sync, db, "t")
 
 
+class PublishedAnalyticsTests(unittest.TestCase):
+    def test_aggregate_published_rows_returns_chronological_daily_and_category_counts(self):
+        rows = [
+            ("2026-06-03", main.ContentCategory.AI_JOBS, 2),
+            ("2026-06-02", main.ContentCategory.AI_NEWS, 1),
+            ("2026-06-03", main.ContentCategory.AI_NEWS, 3),
+        ]
+        result = main._aggregate_published_analytics(rows)
+        self.assertEqual([item["date"] for item in result["dates"]], ["2026-06-02", "2026-06-03"])
+        self.assertEqual(result["total"], 6)
+        self.assertEqual(result["totals"]["ai_news"], 4)
+        self.assertEqual(result["totals"]["ai_jobs"], 2)
+        self.assertEqual(result["dates"][1]["total"], 5)
+
+
 class GeneratedMemeApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_revision_meme_is_recreated_from_pending_draft(self):
         filename = "rev_a68ef926d5.png"
