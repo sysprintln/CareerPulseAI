@@ -81,22 +81,26 @@ class TrendingNewsCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[0]["title"], "Fresh AI agents story")
         http_client.assert_called_once()
 
+    def test_rejects_removed_30_minute_timeframe(self):
+        self.assertNotIn("30m", news_mcp.TRENDING_TIME_FILTERS)
+        self.assertNotIn("30m", news_mcp.TRENDING_TIME_DELTAS)
+
     def test_filters_out_stories_outside_selected_window(self):
         now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
         stories = [
             {"title": "Recent", "published_at": (now - timedelta(minutes=10)).isoformat()},
-            {"title": "Too old", "published_at": (now - timedelta(hours=1)).isoformat()},
+            {"title": "Too old", "published_at": (now - timedelta(hours=4)).isoformat()},
             {"title": "Unknown date", "published_at": ""},
         ]
 
-        result = news_mcp._filter_items_to_timeframe(stories, "30m", now=now)
+        result = news_mcp._filter_items_to_timeframe(stories, "3h", now=now)
 
         self.assertEqual([story["title"] for story in result], ["Recent"])
 
     def test_timeframe_filters_cover_requested_ranges(self):
         self.assertEqual(
             news_mcp.TRENDING_TIME_FILTERS,
-            {"30m": "30m", "3h": "3h", "6h": "6h", "12h": "12h", "24h": "1d"},
+            {"3h": "3h", "6h": "6h", "12h": "12h", "24h": "1d"},
         )
 
     async def test_cache_key_is_separate_for_timeframe(self):

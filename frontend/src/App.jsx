@@ -563,10 +563,10 @@ export default function App() {
         <button type="button" onClick={() => setActiveTab("drafts")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "drafts" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Drafts</button>
         <button type="button" onClick={() => setActiveTab("published")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "published" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Published</button>
         <button type="button" onClick={() => setActiveTab("trending")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "trending" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Trending</button>
-        <button type="button" onClick={() => setActiveTab("analytics")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "analytics" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Analytics</button>
+        <button type="button" onClick={() => setActiveTab("tracking")} className={`rounded-lg px-2 py-3 text-[10px] font-semibold [writing-mode:vertical-rl] ${activeTab === "tracking" ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-slate-800"}`}>Tracking</button>
       </aside>
 
-      {activeTab === "published" ? <PublishedPosts /> : activeTab === "trending" ? <TrendingPosts onGenerate={handleTriggerNew} isGenerating={isGenerating} /> : activeTab === "analytics" ? <PostAnalytics /> : <>
+      {activeTab === "published" ? <PublishedPosts /> : activeTab === "trending" ? <TrendingPosts onGenerate={handleTriggerNew} isGenerating={isGenerating} /> : activeTab === "tracking" ? <PostAnalytics /> : <>
       <SidebarQueue
         drafts={drafts}
         selectedCategory={selectedCategory}

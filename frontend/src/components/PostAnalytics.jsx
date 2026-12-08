@@ -58,12 +58,12 @@ export default function PostAnalytics() {
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-blue-300">Publishing overview</p>
-            <h1 className="mt-1 text-2xl font-bold text-white">Post analytics</h1>
-            <p className="mt-1 text-sm text-slate-400">Published posts by date and content category.</p>
+            <h1 className="mt-1 text-2xl font-bold text-white">Tracking</h1>
+            <p className="mt-1 text-sm text-slate-400">Date-wise published counts for jobs, news, scams, and memes.</p>
           </div>
           <div className="flex items-center gap-2">
-            <label htmlFor="analytics-days" className="text-xs text-slate-400">Date range</label>
-            <select id="analytics-days" value={days} onChange={(event) => setDays(Number(event.target.value))} className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white">
+            <label htmlFor="tracking-days" className="text-xs text-slate-400">Date range</label>
+            <select id="tracking-days" value={days} onChange={(event) => setDays(Number(event.target.value))} className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white">
               <option value={7}>7 days</option>
               <option value={30}>30 days</option>
               <option value={90}>90 days</option>

@@ -29,6 +29,7 @@ from agents.graph import get_compiled_graph
 from cache.redis_client import redis_cache
 from config import ENV_PATH, settings
 from db.models import ContentCategory, MemeTemplate, Post, PostStatus, SessionLocal, get_db, init_db
+from mcp_servers.base_utils import normalize_source_url
 from mcp_servers.jobs_mcp import fetch_ai_jobs
 from mcp_servers.linkedin_mcp import get_linkedin_credentials, save_linkedin_credentials
 from mcp_servers.news_mcp import fetch_latest_ai_news, search_topic_news
@@ -522,7 +523,7 @@ async def preview_scraper(category: str, force_refresh: bool = False):
 async def get_trending_news(
     topic: str = Query(default="", max_length=160),
     limit: int = Query(default=12, ge=1, le=30),
-    timeframe: str = Query(default="24h", pattern="^(30m|3h|6h|12h|24h)$"),
+    timeframe: str = Query(default="24h", pattern="^(3h|6h|12h|24h)$"),
     refresh: bool = Query(default=False),
 ):
     query = topic.strip()
@@ -538,6 +539,28 @@ async def get_trending_news(
             force_refresh=refresh,
         )
     return {"topic": query, "timeframe": timeframe, "items": items, "count": len(items)}
+
+def _trending_topic_usage_sync() -> list[dict[str, str]]:
+    with SessionLocal() as db:
+        rows = (
+            db.query(Post.source_url, Post.category)
+            .filter(
+                Post.source_url.is_not(None),
+                Post.category.in_([ContentCategory.AI_NEWS, ContentCategory.TECH_MEME]),
+            )
+            .all()
+        )
+    return [
+        {"source_url": normalize_source_url(source_url), "category": category.value if hasattr(category, "value") else str(category)}
+        for source_url, category in rows
+        if source_url
+    ]
+
+
+@app.get("/api/trending/usage", tags=["Trending"])
+async def get_trending_topic_usage():
+    return {"items": await asyncio.to_thread(_trending_topic_usage_sync)}
+
 
 @app.get("/api/settings/auto-pilot", tags=["Settings"])
 async def get_auto_pilot_setting() -> dict[str, bool]:

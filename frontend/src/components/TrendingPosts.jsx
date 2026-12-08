@@ -2,6 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { ExternalLink, RefreshCw, Sparkles } from "lucide-react";
 import { API_BASE } from "../api";
+import {
+  buildTopicUsage,
+  filterFullyUsedTopics,
+  isTopicCategoryUsed,
+  markTopicCategoryUsed,
+} from "./trendingTopics";
 
 const STOP_WORDS = new Set([
   "about", "after", "also", "amid", "been", "being", "could", "from", "have",
@@ -40,6 +46,16 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshingSection, setRefreshingSection] = useState("");
+  const [topicUsage, setTopicUsage] = useState({});
+
+  const loadTopicUsage = useCallback(async () => {
+    try {
+      const { data } = await axios.get(`${API_BASE}/api/trending/usage`);
+      setTopicUsage(buildTopicUsage(data.items || []));
+    } catch (requestError) {
+      console.error("Could not load trending topic usage:", requestError);
+    }
+  }, []);
 
   const loadTrending = useCallback(async (searchTopic = "", refresh = false) => {
     setLoading(true);
@@ -57,13 +73,17 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
     }
   }, [timeframe]);
 
-  const topics = trendingTerms(items, 2, 10);
-  const hashtags = trendingTerms(items, 1, 10);
+  const availableItems = filterFullyUsedTopics(items, topicUsage);
+  const topics = trendingTerms(availableItems, 2, 10);
+  const hashtags = trendingTerms(availableItems, 1, 10);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => loadTrending(""), 0);
+    const timer = window.setTimeout(() => {
+      loadTrending("");
+      loadTopicUsage();
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadTrending, timeframe]);
+  }, [loadTrending, loadTopicUsage]);
 
   const submitSearch = (event) => {
     event.preventDefault();
@@ -79,8 +99,18 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
     setRefreshingSection(section);
     try {
       await loadTrending("", true);
+      await loadTopicUsage();
     } finally {
       setRefreshingSection("");
+    }
+  };
+
+  const createFromTopic = async (category, item) => {
+    setTopicUsage((current) => markTopicCategoryUsed(current, item.url, category));
+    try {
+      await onGenerate?.(category, item.title);
+    } finally {
+      await loadTopicUsage();
     }
   };
 
@@ -143,9 +173,8 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
               <p className="mt-1 text-xs text-slate-400">Live headline trends for the selected time window.</p>
             </div>
             <select aria-label="Trending time window" value={timeframe} onChange={(event) => setTimeframe(event.target.value)} className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-200">
-              <option value="30m">Last 30 minutes</option><option value="3h">Last 3 hours</option><option value="6h">Last 6 hours</option><option value="12h">Last 12 hours</option><option value="24h">Last 24 hours</option>
+              <option value="3h">Last 3 hours</option><option value="6h">Last 6 hours</option><option value="12h">Last 12 hours</option><option value="24h">Last 24 hours</option>
             </select>
-            <button type="button" onClick={() => loadTrending(topic)} disabled={loading} aria-label="Refresh trending stories" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-50"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
           </div>
 
           <form onSubmit={submitSearch} className="mb-5 flex gap-2">
@@ -155,18 +184,18 @@ export default function TrendingPosts({ onGenerate, isGenerating = false }) {
 
           {error && <p role="alert" className="mb-4 rounded-lg border border-red-800 bg-red-950/50 p-3 text-sm text-red-300">{error}</p>}
           {loading && <p className="py-8 text-center text-sm text-slate-400">Loading current stories…</p>}
-          {!loading && !error && items.length === 0 && <p className="rounded-xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">No stories found. Try another topic.</p>}
+          {!loading && !error && availableItems.length === 0 && <p className="rounded-xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">No available stories found. Try another topic.</p>}
 
           <div className="space-y-3">
-            {items.map((item) => (
+            {availableItems.map((item) => (
               <article key={item.url} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
                 <p className="mb-2 text-[10px] uppercase tracking-wide text-amber-300">{item.source} · {item.published_at || "Recent"}</p>
                 <h2 className="text-sm font-semibold text-white">{item.title}</h2>
                 {item.summary && <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-slate-400">{item.summary}</p>}
                 <div className="mt-3 flex flex-wrap gap-4">
                   <a href={item.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-blue-300 hover:text-blue-200">Read story <ExternalLink size={12} /></a>
-                  <button type="button" disabled={isGenerating} onClick={() => onGenerate?.("ai_news", item.title)} className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:text-emerald-200 disabled:opacity-50">Generate AI news post <Sparkles size={12} /></button>
-                  <button type="button" disabled={isGenerating} onClick={() => onGenerate?.("tech_meme", item.title)} className="inline-flex items-center gap-1 text-xs text-purple-300 hover:text-purple-200 disabled:opacity-50">Make meme <Sparkles size={12} /></button>
+                  <button type="button" disabled={isGenerating || isTopicCategoryUsed(topicUsage, item.url, "ai_news")} onClick={() => createFromTopic("ai_news", item)} className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:text-emerald-200 disabled:opacity-50">Generate AI news post <Sparkles size={12} /></button>
+                  <button type="button" disabled={isGenerating || isTopicCategoryUsed(topicUsage, item.url, "tech_meme")} onClick={() => createFromTopic("tech_meme", item)} className="inline-flex items-center gap-1 text-xs text-purple-300 hover:text-purple-200 disabled:opacity-50">Make meme <Sparkles size={12} /></button>
                 </div>
               </article>
             ))}

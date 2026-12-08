@@ -14,14 +14,12 @@ CACHE_TTL_SECONDS = 3600
 TRENDING_CACHE_KEY_PREFIX = "cache:mcp:trending:"
 TRENDING_CACHE_TTL_SECONDS = 30 * 60
 TRENDING_TIME_FILTERS = {
-    "30m": "30m",
     "3h": "3h",
     "6h": "6h",
     "12h": "12h",
     "24h": "1d",
 }
 TRENDING_TIME_DELTAS = {
-    "30m": timedelta(minutes=30),
     "3h": timedelta(hours=3),
     "6h": timedelta(hours=6),
     "12h": timedelta(hours=12),
